@@ -544,8 +544,10 @@ public struct YouTubeTVContinuation: Hashable, Sendable {
     let request: ContinuationRequest
 
     /// Creates an opaque continuation for a client fixture without exposing live request details.
-    @_spi(Fixture) public static func fixture(token: String) -> YouTubeTVContinuation {
-        YouTubeTVContinuation(request: ContinuationRequest(command: .browse, token: token))
+    /// Creates a continuation for a caller that has the request and opaque token supplied by
+    /// YouTube. This is useful for custom transports and deterministic host tests.
+    public static func continuation(command: String = "browse", token: String) -> YouTubeTVContinuation {
+        YouTubeTVContinuation(request: ContinuationRequest(command: InnerTubeCommand(rawValue: command) ?? .browse, token: token))
     }
 }
 

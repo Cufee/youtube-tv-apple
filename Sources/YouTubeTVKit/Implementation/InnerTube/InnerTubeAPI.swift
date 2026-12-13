@@ -9,8 +9,8 @@ enum TVClient {
     /// Version the TV app served on 2026-12-06. Playback refreshes it from the TV app page.
     static let clientVersion = "7.20261202.16.00"
 
-    /// An older TV app on an older device, which SmartTube asks as when it reads an account's
-    /// watch tracking. Asked when the current one's answer carries none.
+    /// A TV client profile used when the current profile's response does not carry the account's
+    /// watch tracking.
     static let olderClient = (
         version: "5.20260901",
         userAgent: "Mozilla/5.0 (DirectFB; Linux x86_64) Cobalt/4.13031-qa (unlike Gecko) Starboard/1"

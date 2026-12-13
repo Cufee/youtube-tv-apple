@@ -8,7 +8,7 @@ enum HLSPlaylistGenerator {
         let url: URL
         let maxHeight: Int
         let maxFPS: Double
-        /// Relative media playlist names and their contents, for a host's loopback HTTP server.
+        /// Relative media playlist names and their contents, for the host's HLS resource loader.
         let media: [String: String]
     }
 
