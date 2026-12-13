@@ -42,13 +42,9 @@ callers do not manage the cache.
 
 ## Rust binary distribution
 
-The Rust static library is downloaded from a versioned `youtube-tv-core` release and verified
-against a pinned SHA-256. It is not committed to this repository. `Scripts/fetch_core.sh` uses the
-GitHub CLI for private release downloads; `GH_TOKEN` or `GITHUB_TOKEN` must have read access to the
-release. The script writes the platform-appropriate library to the consumer's build directory.
-
-Run `Scripts/fetch_core.sh` before a direct `swift build`, or let the consumer's pre-build phase run
-it. `Package.swift` contains only the small C system module, not the Rust implementation.
+SwiftPM downloads the versioned XCFramework from a public `youtube-tv-core` release and verifies
+its SHA-256. No download script, credentials, or pre-build phase is required; adding this package
+is sufficient. The binary is not committed to this repository.
 
 ## Tests
 
