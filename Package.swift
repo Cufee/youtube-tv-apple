@@ -8,7 +8,7 @@ let package = Package(
         .library(name: "YouTubeTVKit", targets: ["YouTubeTVKit"])
     ],
     targets: [
-        .binaryTarget(name: "YouTubeTVCore", path: ".core/YouTubeTVCore.xcframework"),
+        .binaryTarget(name: "YouTubeTVCore", path: "Artifacts/YouTubeTVCore.xcframework"),
         .plugin(
             name: "YouTubeTVCoreArtifact",
             capability: .buildTool()
