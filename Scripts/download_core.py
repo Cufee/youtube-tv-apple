@@ -21,3 +21,17 @@ if actual != expected:
 if not os.path.isdir(framework):
     with zipfile.ZipFile(archive) as bundle:
         bundle.extractall(os.path.dirname(framework))
+
+# Keep one stable library name per Apple platform for the module map's link directive.
+import platform as host_platform
+import shutil
+for slice_name, destination in [
+    ("ios-arm64", "libyoutube_tv_core_ios.a"),
+    ("ios-arm64-simulator", "libyoutube_tv_core_sim.a"),
+    ("tvos-arm64", "libyoutube_tv_core_tvos.a"),
+    ("tvos-arm64-simulator", "libyoutube_tv_core_tvos_sim.a"),
+    ("macos-arm64", "libyoutube_tv_core_macos.a"),
+]:
+    source = os.path.join(framework, slice_name, "libyoutube_tv_core.a")
+    if os.path.exists(source):
+        shutil.copyfile(source, os.path.join(os.path.dirname(framework), destination))
