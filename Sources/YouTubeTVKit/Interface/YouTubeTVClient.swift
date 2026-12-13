@@ -884,6 +884,9 @@ public enum YouTubeTVError: Error, Equatable, Sendable {
     case requestFailed(statusCode: Int?, message: String)
     /// YouTube answered with something this library could not read.
     case invalidResponse
+    /// YouTube asked an anonymous client to verify it is not a bot. This is a request-trust
+    /// challenge, not proof that this video requires an account.
+    case playbackVerificationRequired
     /// YouTube will not play the video.
     case playbackBlocked(YouTubeTVPlaybackBlock)
     /// The playback extension failed. The message says how.
@@ -895,6 +898,8 @@ public enum YouTubeTVError: Error, Equatable, Sendable {
 /// Why YouTube will not play a video.
 public enum YouTubeTVPlaybackBlock: Hashable, Sendable {
     case ageRestricted
+    /// This video explicitly requires an account. Anonymous bot-verification challenges use
+    /// `YouTubeTVError.playbackVerificationRequired` instead.
     case requiresSignIn
     /// The video is not available in the viewer's country.
     case regionBlocked

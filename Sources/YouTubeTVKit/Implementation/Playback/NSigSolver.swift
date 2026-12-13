@@ -1,16 +1,27 @@
 import Foundation
 import JavaScriptCore
 
-/// Solves YouTube's n-parameter challenges with the solver yt-dlp and SmartTube use, run in
-/// JavaScriptCore. YouTube ties a stream address to the n value its player script derives from
-/// the one in the address; the address is refused until the value is replaced.
+/// Solves YouTube's n-parameter and encrypted-signature challenges with the solver yt-dlp and
+/// SmartTube use, run in JavaScriptCore.
 enum NSigSolver {
-    static func solve(_ challenges: [String], playerScript: String) async throws -> [String: String] {
+    enum ChallengeKind {
+        case n
+        case signature
+
+        var requestType: String { self == .n ? "n" : "sig" }
+        var displayName: String { self == .n ? "n-parameter" : "signature" }
+    }
+
+    static func solve(
+        _ challenges: [String],
+        playerScript: String,
+        kind: ChallengeKind = .n
+    ) async throws -> [String: String] {
         guard !challenges.isEmpty else { return [:] }
         return try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 do {
-                    continuation.resume(returning: try runtime.solve(challenges, playerScript: playerScript))
+                    continuation.resume(returning: try runtime.solve(challenges, playerScript: playerScript, kind: kind))
                 } catch {
                     continuation.resume(throwing: error)
                 }
@@ -27,7 +38,11 @@ private final class NSigRuntime: @unchecked Sendable {
     private var preprocessed: (script: String, code: String)?
     private var failure: String?
 
-    func solve(_ challenges: [String], playerScript: String) throws -> [String: String] {
+    func solve(
+        _ challenges: [String],
+        playerScript: String,
+        kind: NSigSolver.ChallengeKind
+    ) throws -> [String: String] {
         let context = try makeContext()
         context.setObject(playerScript, forKeyedSubscript: "ytPlayerSource" as NSString)
         let challengesData = try JSONSerialization.data(withJSONObject: challenges)
@@ -36,29 +51,29 @@ private final class NSigRuntime: @unchecked Sendable {
         if let cached = preprocessed, cached.script == playerScript {
             context.setObject(cached.code, forKeyedSubscript: "ytPreprocessedPlayer" as NSString)
             input = "jsc({type:'preprocessed', preprocessed_player: ytPreprocessedPlayer, "
-                + "requests: [{type:'n', challenges: \(challengesText)}]})"
+                + "requests: [{type:'\(kind.requestType)', challenges: \(challengesText)}]})"
         } else {
             input = "jsc({type:'player', player: ytPlayerSource, "
-                + "requests: [{type:'n', challenges: \(challengesText)}], output_preprocessed: true})"
+                + "requests: [{type:'\(kind.requestType)', challenges: \(challengesText)}], output_preprocessed: true})"
         }
 
         failure = nil
         let result = context.evaluateScript(input)
         if let failure {
-            throw YouTubeTVError.playbackExtensionFailed("The n-parameter solver failed: \(failure)")
+            throw YouTubeTVError.playbackExtensionFailed("The \(kind.displayName) solver failed: \(failure)")
         }
         guard let result, result.isObject, let object = result.toDictionary() else {
             throw YouTubeTVError.invalidResponse
         }
         if object["type"] as? String == "error" {
-            throw solverFailure(object["error"] as? String)
+            throw solverFailure(object["error"] as? String, kind: kind)
         }
         guard let responses = object["responses"] as? [[String: Any]],
               let first = responses.first else {
             throw YouTubeTVError.invalidResponse
         }
         if first["type"] as? String == "error" {
-            throw solverFailure(first["error"] as? String)
+            throw solverFailure(first["error"] as? String, kind: kind)
         }
         guard let data = first["data"] as? [String: String] else {
             throw YouTubeTVError.invalidResponse
@@ -69,8 +84,8 @@ private final class NSigRuntime: @unchecked Sendable {
         return data
     }
 
-    private func solverFailure(_ message: String?) -> YouTubeTVError {
-        .playbackExtensionFailed("The n-parameter solver failed. \(message ?? "YouTube's player script changed.")")
+    private func solverFailure(_ message: String?, kind: NSigSolver.ChallengeKind) -> YouTubeTVError {
+        .playbackExtensionFailed("The \(kind.displayName) solver failed. \(message ?? "YouTube's player script changed.")")
     }
 
     private func makeContext() throws -> JSContext {

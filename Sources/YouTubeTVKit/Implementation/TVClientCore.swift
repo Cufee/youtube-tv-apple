@@ -15,6 +15,10 @@ struct ClientEnvironment: Sendable {
     var solveNSig: @Sendable (_ challenges: [String], _ playerScript: String) async throws -> [String: String] = {
         try await NSigSolver.solve($0, playerScript: $1)
     }
+    /// Solves encrypted signatures with the same player script.
+    var solveSignature: @Sendable (_ challenges: [String], _ playerScript: String) async throws -> [String: String] = {
+        try await NSigSolver.solve($0, playerScript: $1, kind: .signature)
+    }
     /// Whether the TV client is asked for its HLS answer before its separate streams.
     var requestsHLSManifest = true
     /// Whether the player answer is asked through the portable Rust core.
@@ -62,6 +66,7 @@ actor TVClientCore: YouTubeTVClient {
     private var refreshTasks: [String: Task<StoredSession, Error>] = [:]
     private let overridePlaybackExtensions: [PlaybackExtensionScript]?
     private let solveNSig: @Sendable (_ challenges: [String], _ playerScript: String) async throws -> [String: String]
+    private let solveSignature: @Sendable (_ challenges: [String], _ playerScript: String) async throws -> [String: String]
     private let requestsHLSManifest: Bool
     private let usesRustPlayer: Bool
     private let usesRustCore: Bool
@@ -127,6 +132,7 @@ actor TVClientCore: YouTubeTVClient {
         self.clock = environment.clock
         self.overridePlaybackExtensions = environment.playbackExtensions
         self.solveNSig = environment.solveNSig
+        self.solveSignature = environment.solveSignature
         self.requestsHLSManifest = environment.requestsHLSManifest
         self.usesRustPlayer = environment.usesRustPlayer
         self.usesRustCore = environment.usesRustCore
@@ -538,10 +544,20 @@ actor TVClientCore: YouTubeTVClient {
                 var playback = try await rustPlayback(videoID: videoID, session: session, accountID: accountID)
                 note("rust", playback)
                 playback.diagnosticsSource = "rust-account"
-                // A generated account HLS is ready for AVFoundation; asking the same TV client
-                // again in Swift only duplicates the player response and loader work.
-                if playback.playableAsset != nil || playback.hlsManifest != nil { return playback }
-                candidates.append(playback)
+                // Only stop here when the account's media actually opens. A generated manifest
+                // can describe URLs YouTube refuses; those must not hide the other resolvers.
+                if playback.playableAsset != nil || playback.hlsManifest != nil {
+                    do {
+                        if try await isServed(playback) { return playback }
+                        noteFailure("rust", YouTubeTVError.streamsUnavailable)
+                        failures.append(.streamsUnavailable)
+                    } catch {
+                        noteFailure("rust", error)
+                        failures.append(Self.playbackFailure(error))
+                    }
+                } else {
+                    candidates.append(playback)
+                }
             } catch {
                 noteFailure("rust", error)
                 failures.append(Self.playbackFailure(error))
@@ -686,6 +702,12 @@ actor TVClientCore: YouTubeTVClient {
     /// Asks the stream server for the first bytes of the address a player would open. YouTube
     /// sometimes issues addresses it then refuses, and a player cannot do anything with those.
     private func isServed(_ playback: YouTubeTVPlayback) async throws -> Bool {
+        if playback.hlsManifest?.url.scheme == "yttv-hls" {
+            guard let address = playback.formats.first(where: {
+                $0.content == .videoOnly && ($0.mimeType ?? "").hasPrefix("video/mp4")
+            })?.url else { return false }
+            return try await isServed(address, headers: playback.requestHeaders)
+        }
         let address = playback.hlsManifest?.url
             ?? playback.formats.last(where: { $0.content == .progressive })?.url
         guard let address else { return false }
@@ -795,10 +817,36 @@ actor TVClientCore: YouTubeTVClient {
         if let named = refusals.first(where: { $0 != .requiresSignIn }) {
             return .playbackBlocked(named)
         }
+        if let general = failures.last(where: { failure in
+            switch failure {
+            case .network, .requestFailed, .invalidResponse, .playbackExtensionFailed:
+                return true
+            default:
+                return false
+            }
+        }) {
+            return general
+        }
+        if failures.contains(where: { $0 == .playbackVerificationRequired }) {
+            return .playbackVerificationRequired
+        }
         if let refusal = refusals.first {
             return .playbackBlocked(refusal)
         }
         return failures.last ?? .streamsUnavailable
+    }
+
+    private func signatureSolutions(in response: JSON, playerScript: String) async throws -> [String: String] {
+        let challenges = PlayerParser.signatureChallenges(in: response)
+        guard !challenges.isEmpty else { return [:] }
+        let solved = try await solveSignature(challenges, playerScript)
+        let missing = challenges.filter { solved[$0]?.isEmpty != false }
+        guard missing.isEmpty else {
+            throw YouTubeTVError.playbackExtensionFailed(
+                "The player script did not solve \(missing.count) signature challenge(s)."
+            )
+        }
+        return solved
     }
 
     /// Asks the portable Rust core for the account's player answer. The host still owns the
@@ -836,6 +884,9 @@ actor TVClientCore: YouTubeTVClient {
                 visitorData = visitor
             }
             let formats = (json["streamingData"]["formats"].array + json["streamingData"]["adaptiveFormats"].array)
+            let directCount = formats.filter { $0["url"].string != nil }.count
+            let cipherCount = formats.filter { $0["signatureCipher"].string != nil }.count
+            diagnostic?("player URLs: direct=\(directCount) ciphered=\(cipherCount)")
             let heights = formats.compactMap { $0["height"].int }
             let codecs = Set(formats.filter { ($0["height"].int ?? 0) >= 2160 }.compactMap { $0["mimeType"].string })
             diagnostic?("rust formats: max=\(heights.max() ?? 0) 4k=\(codecs.sorted().joined(separator: " | "))")
@@ -847,11 +898,13 @@ actor TVClientCore: YouTubeTVClient {
                     "The player script did not solve \(missing.count) stream challenge(s)."
                 )
             }
+            let solvedSignatures = try await signatureSolutions(in: json, playerScript: playerScript)
             let playback = try PlayerParser.playback(
                 from: json,
                 now: clock.now(),
                 userAgent: TVClient.olderClient.userAgent,
                 authorizedAccountID: accountID,
+                solvedSignatures: solvedSignatures,
                 transformURL: { PlayerParser.replacingNParameter(in: $0, with: solved) }
             )
             if let tracking = playback.watchTracking {
@@ -933,11 +986,13 @@ actor TVClientCore: YouTubeTVClient {
             // is refused until the value in it is replaced by that derived one.
             let challenges = PlayerParser.nParameters(in: json)
             let solved = challenges.isEmpty ? [:] : try await solveNSig(challenges, playerScript)
+            let solvedSignatures = try await signatureSolutions(in: json, playerScript: playerScript)
             let playback = try PlayerParser.playback(
                 from: json,
                 now: clock.now(),
                 userAgent: TVClient.olderClient.userAgent,
                 authorizedAccountID: accountID,
+                solvedSignatures: solvedSignatures,
                 transformURL: { PlayerParser.replacingNParameter(in: $0, with: solved) }
             )
             return playback
@@ -981,11 +1036,13 @@ actor TVClientCore: YouTubeTVClient {
             )
             let challenges = PlayerParser.nParameters(in: json)
             let solved = challenges.isEmpty ? [:] : try await solveNSig(challenges, playerScript)
+            let solvedSignatures = try await signatureSolutions(in: json, playerScript: playerScript)
             let playback = try PlayerParser.playback(
                 from: json,
                 now: clock.now(),
                 userAgent: TVClient.olderClient.userAgent,
                 authorizedAccountID: accountID,
+                solvedSignatures: solvedSignatures,
                 transformURL: { PlayerParser.replacingNParameter(in: $0, with: solved) }
             )
             return playback.hlsManifest == nil ? nil : playback
@@ -1397,6 +1454,8 @@ extension YouTubeTVError: LocalizedError {
             return "YouTube rejected the request (HTTP \(status)). \(message)"
         case .invalidResponse:
             return "YouTube sent a response that could not be read."
+        case .playbackVerificationRequired:
+            return "YouTube needs to verify this playback request before it can play the video."
         case .playbackBlocked(let block):
             return "YouTube will not play this video. \(block)"
         case .playbackExtensionFailed(let message):

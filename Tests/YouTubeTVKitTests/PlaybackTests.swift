@@ -333,13 +333,19 @@ final class PlaybackTests: XCTestCase {
         return world
     }
 
-    func testSignedOutPlaybackReportsThatSignInIsRequired() async throws {
-        let world = stubExtensionPlayer { _ in
+    func testSignedOutPlaybackDistinguishesBotVerificationFromSignIn() async throws {
+        let botCheck = stubExtensionPlayer { _ in
             jsonData(["playabilityStatus": ["status": "LOGIN_REQUIRED", "reason": "Sign in to confirm you're not a bot"]])
         }
+        await assertFails(with: .playbackVerificationRequired) {
+            _ = try await botCheck.client.playback(videoID: "v1")
+        }
 
+        let accountGate = stubExtensionPlayer { _ in
+            jsonData(["playabilityStatus": ["status": "LOGIN_REQUIRED", "reason": "Sign in to watch this video"]])
+        }
         await assertFails(with: .playbackBlocked(.requiresSignIn)) {
-            _ = try await world.client.playback(videoID: "v1")
+            _ = try await accountGate.client.playback(videoID: "v1")
         }
     }
 
@@ -381,8 +387,39 @@ final class PlaybackTests: XCTestCase {
         world.transport.stub("GET", path: "/watch") { _ in Data(World.watchPageHTML().utf8) }
         world.transport.stub(path: "youtubei/v1/player", status: 500) { _ in Data() }
 
-        await assertFails(with: .playbackExtensionFailed("YouTube player HTTP 500")) {
+        await assertFails(with: .requestFailed(statusCode: 500, message: "YouTube player HTTP 500")) {
             _ = try await world.client.playback(videoID: "v1")
+        }
+    }
+
+    func testGeneralFailuresOutrankBotVerification() async throws {
+        let serverError = World()
+        var serverAttempts = 0
+        serverError.transport.rawRoute({ $0.url?.path.hasSuffix("youtubei/v1/player") == true }) { _ in
+            serverAttempts += 1
+            if serverAttempts == 1 {
+                return HTTPResponse(statusCode: 200, body: jsonData([
+                    "playabilityStatus": ["status": "LOGIN_REQUIRED", "reason": "Sign in to confirm you're not a bot"],
+                ]))
+            }
+            return HTTPResponse(statusCode: 500, body: Data())
+        }
+        serverError.stubShippedExtension(player: { _ in Data() })
+        await assertFails(with: .requestFailed(statusCode: 500, message: "YouTube player HTTP 500")) {
+            _ = try await serverError.client.playback(videoID: "v1")
+        }
+
+        let networkError = World()
+        var networkAttempts = 0
+        networkError.stubShippedExtension { _ in
+            networkAttempts += 1
+            if networkAttempts == 1 {
+                return jsonData(["playabilityStatus": ["status": "LOGIN_REQUIRED", "reason": "Sign in to confirm you're not a bot"]])
+            }
+            throw URLError(.networkConnectionLost)
+        }
+        await assertFails(with: .network("The request failed.")) {
+            _ = try await networkError.client.playback(videoID: "v1")
         }
     }
 
@@ -511,6 +548,46 @@ final class PlaybackTests: XCTestCase {
         let solved = PlayerParser.replacingNParameter(in: url, with: ["challenge": "solved"])
 
         XCTAssertEqual(solved.absoluteString, "https://stream.example.invalid/video.mp4?n=solved&sig=abc")
+    }
+
+    func testSignatureCipherIsDecodedBeforeTheNParameterIsSolved() throws {
+        let response = JSON(data: jsonData([
+            "playabilityStatus": ["status": "OK"],
+            "streamingData": ["formats": [[
+                "itag": 18,
+                "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
+                "signatureCipher": "s=encrypted&sp=sig&url=https%3A%2F%2Fstream.example.invalid%2Fvideo.mp4%3Fn%3Dchallenge",
+            ]]],
+        ]))
+
+        XCTAssertEqual(PlayerParser.signatureChallenges(in: response), ["encrypted"])
+        XCTAssertEqual(PlayerParser.nParameters(in: response), ["challenge"])
+        let playback = try PlayerParser.playback(
+            from: response,
+            now: Date(),
+            solvedSignatures: ["encrypted": "decoded"],
+            transformURL: { PlayerParser.replacingNParameter(in: $0, with: ["challenge": "n-solved"]) }
+        )
+        XCTAssertEqual(playback.formats.first?.url.absoluteString, "https://stream.example.invalid/video.mp4?n=n-solved&sig=decoded")
+    }
+
+    func testTVClientDecodesSignatureCipher() async throws {
+        let (world, client) = tvOnlyClient()
+        stubTVApp(in: world)
+        world.transport.stub(path: "youtubei/v1/player") { _ in
+            jsonData([
+                "playabilityStatus": ["status": "OK"],
+                "streamingData": ["formats": [[
+                    "itag": 18,
+                    "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
+                    "signatureCipher": "s=encrypted&sp=sig&url=https%3A%2F%2Fstream.example.invalid%2Fvideo.mp4%3Fn%3Dchallenge",
+                ]]],
+            ])
+        }
+
+        let playback = try await client.playback(videoID: "v1")
+
+        XCTAssertEqual(playback.formats.first?.url.absoluteString, "https://stream.example.invalid/video.mp4?n=challenge&sig=solved")
     }
 
     func testAHLSManifestIsMadeFromTheTVClientsSeparateStreams() throws {

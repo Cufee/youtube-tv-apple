@@ -417,14 +417,14 @@ final class ParsingTests: XCTestCase {
     }
 
     func testPlayabilityStatusIsMapped() {
-        let cases: [(fixture: String, YouTubeTVPlaybackBlock)] = [
-            ("player_age_restricted", .ageRestricted),
-            ("player_login_required", .requiresSignIn),
-            ("player_live_offline", .offline),
+        let cases: [(fixture: String, YouTubeTVError)] = [
+            ("player_age_restricted", .playbackBlocked(.ageRestricted)),
+            ("player_login_required", .playbackVerificationRequired),
+            ("player_live_offline", .playbackBlocked(.offline)),
         ]
         for (fixture, expected) in cases {
             XCTAssertThrowsError(try PlayerParser.playback(from: fixtureJSON(fixture), now: Date())) { error in
-                XCTAssertEqual(error as? YouTubeTVError, .playbackBlocked(expected), fixture)
+                XCTAssertEqual(error as? YouTubeTVError, expected, fixture)
             }
         }
     }

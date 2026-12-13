@@ -246,7 +246,11 @@ enum PlaybackExtensionOutput {
         transport: (any HTTPTransport)? = nil
     ) async throws -> YouTubeTVPlayback {
         if output.hasKey("error") {
-            throw failure(code: output["error"]["code"].string ?? "format_unavailable", message: output["error"]["message"].string)
+            throw failure(
+                code: output["error"]["code"].string ?? "format_unavailable",
+                message: output["error"]["message"].string,
+                status: output["error"]["status"].int
+            )
         }
         guard output.hasKey("primaryFormat") else {
             throw YouTubeTVError.invalidResponse
@@ -360,7 +364,7 @@ enum PlaybackExtensionOutput {
     }
 
     /// An extension reports why it found no streams with a code and a message.
-    private static func failure(code: String, message: String?) -> YouTubeTVError {
+    private static func failure(code: String, message: String?, status: Int?) -> YouTubeTVError {
         switch code {
         case "age_restricted":
             return .playbackBlocked(.ageRestricted)
@@ -368,6 +372,12 @@ enum PlaybackExtensionOutput {
             return .playbackBlocked(.regionBlocked)
         case "login_required":
             return .playbackBlocked(.requiresSignIn)
+        case "verification_required":
+            return .playbackVerificationRequired
+        case "network":
+            return .network(message ?? code)
+        case "http_error":
+            return .requestFailed(statusCode: status, message: message ?? code)
         case "unauthorized":
             return .requestFailed(statusCode: 401, message: message ?? "YouTube refused the sign-in.")
         case "unplayable":

@@ -157,6 +157,9 @@ struct World {
                 Dictionary(uniqueKeysWithValues: challenges.map { ($0, $0) })
             }
         }
+        environment.solveSignature = { challenges, _ in
+            Dictionary(uniqueKeysWithValues: challenges.map { ($0, "solved") })
+        }
         return environment
     }
 

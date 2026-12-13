@@ -455,13 +455,13 @@
     });
 
     if (res.error) {
-      return { failure: { code: "unavailable", message: res.error } };
+      return { failure: { code: "network", message: res.error } };
     }
     if (res.status === 401) {
       return { failure: { code: "unauthorized", message: "YouTube refused the sign-in." } };
     }
     if (res.status < 200 || res.status >= 300) {
-      return { failure: { code: "unavailable", message: "YouTube player HTTP " + res.status } };
+      return { failure: { code: "http_error", message: "YouTube player HTTP " + res.status, status: res.status } };
     }
     var root;
     try {
@@ -488,6 +488,9 @@
   // Why a video cannot be played, in the codes the host understands.
   function playabilityFailure(statusName, reason) {
     var lower = String(reason).toLowerCase();
+    if (lower.indexOf("not a bot") !== -1) {
+      return { code: "verification_required", message: reason };
+    }
     if (lower.indexOf("age") !== -1 || lower.indexOf("inappropriate") !== -1) {
       return { code: "age_restricted", message: reason };
     }
@@ -504,12 +507,30 @@
     return { code: "format_unavailable", message: reason };
   }
 
-  // The refusal that best explains the outcome: one that says the video itself cannot be watched
-  // outranks a stream that is merely missing for this device.
+  // A named per-video refusal wins. Otherwise preserve request failures rather than disguising
+  // them as sign-in or verification requirements.
   function mostSignificant(failures) {
+    var named = null;
+    var signIn = null;
+    var verification = null;
+    var general = null;
     for (var i = 0; i < failures.length; i++) {
-      if (failures[i].code !== "format_unavailable" && failures[i].code !== "unavailable") return failures[i];
+      var failure = failures[i];
+      if (failure.code === "age_restricted" || failure.code === "geo_blocked" || failure.code === "unplayable") {
+        if (!named) named = failure;
+      } else if (failure.code === "login_required") {
+        if (!signIn) signIn = failure;
+      } else if (failure.code === "verification_required") {
+        if (!verification) verification = failure;
+      } else if (failure.code === "unavailable" || failure.code === "network" || failure.code === "http_error" ||
+                 failure.code === "unauthorized" || failure.code === "decoding_failed") {
+        general = failure;
+      }
     }
+    if (named) return named;
+    if (general) return general;
+    if (verification) return verification;
+    if (signIn) return signIn;
     return failures[failures.length - 1];
   }
 

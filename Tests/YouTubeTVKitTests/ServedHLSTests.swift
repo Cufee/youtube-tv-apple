@@ -70,4 +70,35 @@ extension ServedHLSTests {
         XCTAssertTrue(english.contains("URI=\"audio-140-en.m3u8\""))
         XCTAssertEqual(Set(playlist.media.keys).intersection(["audio-140-en.m3u8", "audio-140-es.m3u8", "audio-140-fr.m3u8"]).count, 3)
     }
+
+    func testAACIsChosenOverUnsupportedImmersiveAudio() throws {
+        let video = YouTubeTVStreamFormat(
+            id: "137", url: URL(string: "https://stream.example.invalid/1080.mp4")!,
+            content: .videoOnly, mimeType: "video/mp4; codecs=\"avc1.640028\"",
+            width: 1920, height: 1080, bitrate: 5_000_000,
+            initRange: "0-700", indexRange: "701-1200", contentLength: 50_000_000,
+            codecs: "avc1.640028"
+        )
+        func audio(_ id: String, _ codecs: String, bitrate: Int) -> YouTubeTVStreamFormat {
+            YouTubeTVStreamFormat(
+                id: id, url: URL(string: "https://stream.example.invalid/\(id).mp4")!,
+                content: .audioOnly, mimeType: "audio/mp4; codecs=\"\(codecs)\"",
+                bitrate: bitrate, initRange: "0-600", indexRange: "601-900", contentLength: 10_000_000,
+                codecs: codecs
+            )
+        }
+        let playback = YouTubeTVPlayback(
+            videoID: "v1", durationSeconds: 600,
+            formats: [video, audio("140", "mp4a.40.2", bitrate: 128_000), audio("773", "iamf.001.001.Opus", bitrate: 700_000)],
+            expiresAt: Date()
+        )
+
+        let master = try HLSPlaylistGenerator.master(for: playback).media["master.m3u8"] ?? ""
+
+        XCTAssertFalse(master.contains("iamf"))
+        XCTAssertFalse(master.contains("audio-773"))
+        XCTAssertTrue(master.contains("CODECS=\"avc1.640028,mp4a.40.2\""))
+        let defaultAudio = try XCTUnwrap(master.components(separatedBy: "\n").first { $0.contains("DEFAULT=YES") })
+        XCTAssertTrue(defaultAudio.contains("URI=\"audio-140.m3u8\""))
+    }
 }

@@ -79,10 +79,11 @@ enum PlayerParser {
             .flatMap { YouTubeTVWatchTracking(videoID: videoID, watchtimeAddress: $0) }
     }
 
-    /// The n values YouTube put in a player answer's stream addresses.
+    /// The n values YouTube put in a player answer's stream addresses, including addresses
+    /// carried inside a signature cipher.
     static func nParameters(in response: JSON) -> [String] {
         let streaming = response["streamingData"]
-        let urls = (streaming["formats"].array + streaming["adaptiveFormats"].array).compactMap { $0["url"].url }
+        let urls = (streaming["formats"].array + streaming["adaptiveFormats"].array).compactMap(streamURL)
             + (streaming["hlsManifestUrl"].url.map { [$0] } ?? [])
         var seen = Set<String>()
         return urls.compactMap { url in
@@ -90,6 +91,48 @@ enum PlayerParser {
                 .queryItems?.first(where: { $0.name == "n" })?.value else { return nil }
             return seen.insert(n).inserted ? n : nil
         }
+    }
+
+    /// The encrypted signature values the player script must solve before its addresses can play.
+    static func signatureChallenges(in response: JSON) -> [String] {
+        let streaming = response["streamingData"]
+        let formats = streaming["formats"].array + streaming["adaptiveFormats"].array
+        var seen = Set<String>()
+        return formats.compactMap { format in
+            guard let challenge = signatureCipher(for: format)?.challenge else { return nil }
+            return seen.insert(challenge).inserted ? challenge : nil
+        }
+    }
+
+    private struct SignatureCipher {
+        let url: URL
+        let signatureParameter: String
+        let challenge: String
+    }
+
+    private static func signatureCipher(for format: JSON) -> SignatureCipher? {
+        guard let encoded = format["signatureCipher"].string,
+              let components = URLComponents(string: "https://cipher.invalid?\(encoded)"),
+              let items = components.queryItems,
+              let urlString = items.first(where: { $0.name == "url" })?.value,
+              let url = URL(string: urlString),
+              let challenge = items.first(where: { $0.name == "s" })?.value else { return nil }
+        let parameter = items.first(where: { $0.name == "sp" })?.value ?? "signature"
+        return SignatureCipher(url: url, signatureParameter: parameter, challenge: challenge)
+    }
+
+    private static func streamURL(for format: JSON) -> URL? {
+        format["url"].url ?? signatureCipher(for: format)?.url
+    }
+
+    private static func decipheredURL(for format: JSON, solved: [String: String]?) -> URL? {
+        guard let solved, let cipher = signatureCipher(for: format),
+              let signature = solved[cipher.challenge],
+              var components = URLComponents(url: cipher.url, resolvingAgainstBaseURL: false) else { return nil }
+        var items = (components.queryItems ?? []).filter { $0.name != cipher.signatureParameter }
+        items.append(URLQueryItem(name: cipher.signatureParameter, value: signature))
+        components.queryItems = items
+        return components.url
     }
 
     /// The same address with its n value replaced by the one the player script derives.
@@ -108,6 +151,7 @@ enum PlayerParser {
         now: Date,
         userAgent: String = HTTP.tvUserAgent,
         authorizedAccountID: String? = nil,
+        solvedSignatures: [String: String]? = nil,
         transformURL: (URL) -> URL = { $0 }
     ) throws -> YouTubeTVPlayback {
         let playability = response["playabilityStatus"]
@@ -119,6 +163,9 @@ enum PlayerParser {
             if reason.lowercased().contains("reloaded") {
                 throw PlayerError.staleSignatureTimestamp
             }
+            if reason.lowercased().contains("not a bot") {
+                throw YouTubeTVError.playbackVerificationRequired
+            }
             throw YouTubeTVError.playbackBlocked(block(status: status, reason: reason))
         }
 
@@ -127,8 +174,8 @@ enum PlayerParser {
         let hlsManifest = streaming["hlsManifestUrl"].url.map {
             YouTubeTVHLSManifest(url: transformURL($0))
         }
-        var formats = Self.formats(in: streaming["formats"], content: .progressive, transformURL: transformURL)
-            + Self.formats(in: streaming["adaptiveFormats"], content: nil, transformURL: transformURL)
+        var formats = Self.formats(in: streaming["formats"], content: .progressive, solvedSignatures: solvedSignatures, transformURL: transformURL)
+            + Self.formats(in: streaming["adaptiveFormats"], content: nil, solvedSignatures: solvedSignatures, transformURL: transformURL)
         guard hlsManifest != nil || !formats.isEmpty else {
             throw YouTubeTVError.streamsUnavailable
         }
@@ -201,15 +248,15 @@ enum PlayerParser {
         return String(mimeType[start.upperBound...].prefix { $0 != "\"" })
     }
 
-    /// Formats that YouTube serves with a direct URL. A URL that still needs the player
-    /// script to decipher it is not directly playable and is left out.
+    /// Formats with a direct URL, or a signature cipher the supplied solutions fully decode.
     private static func formats(
         in list: JSON,
         content forcedContent: YouTubeTVStreamFormat.Content?,
+        solvedSignatures: [String: String]?,
         transformURL: (URL) -> URL
     ) -> [YouTubeTVStreamFormat] {
         list.array.enumerated().compactMap { index, format in
-            guard let url = format["url"].url else { return nil }
+            guard let url = format["url"].url ?? decipheredURL(for: format, solved: solvedSignatures) else { return nil }
             let mimeType = format["mimeType"].string ?? ""
             let content = forcedContent ?? (mimeType.hasPrefix("audio") ? .audioOnly : .videoOnly)
             return YouTubeTVStreamFormat(

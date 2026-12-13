@@ -29,6 +29,7 @@ enum HLSPlaylistGenerator {
         let audioFormats = playback.formats.filter { format in
             format.content == .audioOnly
                 && (format.mimeType ?? "").hasPrefix("audio/mp4")
+                && Self.isPlayableAudio(format)
                 && format.initRange != nil
                 && format.indexRange != nil
                 && format.contentLength != nil
@@ -70,6 +71,12 @@ enum HLSPlaylistGenerator {
         let best = videoFormats.last
         return Playlist(url: URL(string: "yttv-hls://local/master.m3u8")!, maxHeight: best?.height ?? 0, maxFPS: best?.fps ?? 0,
                         media: media.merging(["master.m3u8": master]) { _, new in new })
+    }
+
+    /// AVPlayer's HLS engine can open AAC in MP4 on every supported Apple platform. Other audio
+    /// codecs, including IAMF, cannot be advertised as interchangeable tracks in the same playlist.
+    private static func isPlayableAudio(_ format: YouTubeTVStreamFormat) -> Bool {
+        format.codecs?.hasPrefix("mp4a") == true
     }
 
     /// AVPlayer starts H.264 and HEVC at once; AV1 only where the device decodes it. VP9 is left
