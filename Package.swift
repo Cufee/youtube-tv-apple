@@ -13,7 +13,7 @@ let package = Package(
             path: "Sources/YouTubeTVCore",
             publicHeadersPath: "include",
             linkerSettings: [
-                .unsafeFlags(["-L", "$(PLUGIN_WORKDIR)") ,
+                .unsafeFlags(["-L", "$(PLUGIN_WORKDIR)"]),
                 .linkedLibrary("youtube_tv_core")
             ]
         ),
