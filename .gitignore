@@ -1,0 +1,6 @@
+.build/
+.core/
+.swiftpm/
+DerivedData/
+*.xcuserstate
+.DS_Store

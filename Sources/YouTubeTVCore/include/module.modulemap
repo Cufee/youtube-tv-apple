@@ -1,0 +1,4 @@
+module YouTubeTVCore [system] {
+    header "youtube_tv_core.h"
+    export *
+}
