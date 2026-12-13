@@ -6,6 +6,8 @@ import sys
 import zipfile
 
 url, archive, framework, expected = sys.argv[1:]
+output_directory = os.environ.get("TARGET_BUILD_DIR") or os.path.dirname(archive)
+os.makedirs(output_directory, exist_ok=True)
 os.makedirs(os.path.dirname(archive), exist_ok=True)
 # The framework and its per-platform libraries are linked from this package-local directory.
 
@@ -34,7 +36,7 @@ for slice_name, destination in [
 ]:
     source = os.path.join(framework, slice_name, "libyoutube_tv_core.a")
     if os.path.exists(source):
-        shutil.copyfile(source, os.path.join(os.path.dirname(framework), destination))
+        shutil.copyfile(source, os.path.join(output_directory, destination))
 
 # Select the slice for the current build. The system module links this stable filename.
 import os as _os
@@ -48,4 +50,4 @@ _slice = {
 }.get(_platform, "macos-arm64")
 _selected = os.path.join(framework, _slice, "libyoutube_tv_core.a")
 if os.path.exists(_selected):
-    shutil.copyfile(_selected, os.path.join(os.path.dirname(framework), "libyoutube_tv_core.a"))
+    shutil.copyfile(_selected, os.path.join(output_directory, "libyoutube_tv_core.a"))
