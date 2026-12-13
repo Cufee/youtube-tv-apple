@@ -17,10 +17,6 @@ let package = Package(
                 .linkedLibrary("youtube_tv_core")
             ]
         ),
-        .plugin(
-            name: "YouTubeTVCoreArtifact",
-            capability: .buildTool()
-        ),
         .target(
             name: "YouTubeTVKit",
             dependencies: ["YouTubeTVCore"],
@@ -29,8 +25,7 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("JavaScriptCore"),
                 .unsafeFlags(["-L", ".core"]), .linkedLibrary("youtube_tv_core")
-            ],
-            plugins: [.plugin(name: "YouTubeTVCoreArtifact")]
+            ]
         ),
         .testTarget(
             name: "YouTubeTVKitTests",

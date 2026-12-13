@@ -16,4 +16,5 @@ let asset = try playback.makeAVAsset()
 ```
 
 The XCFramework is downloaded from a versioned `youtube-tv-core` release and verified against a
-pinned SHA-256 by the SwiftPM build-tool plugin. It is not committed to this repository.
+pinned SHA-256 by `Scripts/fetch_core.sh`. It is not committed to this repository. Run that script
+before `swift build`, or let the consumer's pre-build phase run it.
