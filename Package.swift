@@ -8,13 +8,18 @@ let package = Package(
         .library(name: "YouTubeTVKit", targets: ["YouTubeTVKit"])
     ],
     targets: [
-        .binaryTarget(name: "YouTubeTVCore", path: "Artifacts/YouTubeTVCore.xcframework"),
+        .binaryTarget(name: "YouTubeTVCore", path: ".core/YouTubeTVCore.xcframework"),
+        .plugin(
+            name: "YouTubeTVCoreArtifact",
+            capability: .buildTool()
+        ),
         .target(
             name: "YouTubeTVKit",
             dependencies: ["YouTubeTVCore"],
             path: "Sources/YouTubeTVKit",
             resources: [.copy("Resources/youtube-playback.js"), .copy("Resources/NSig")],
-            linkerSettings: [.linkedFramework("JavaScriptCore")]
+            linkerSettings: [.linkedFramework("JavaScriptCore")],
+            plugins: [.plugin(name: "YouTubeTVCoreArtifact")]
         ),
         .testTarget(
             name: "YouTubeTVKitTests",

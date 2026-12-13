@@ -15,5 +15,5 @@ let playback = try await client.playback(videoID: videoID)
 let asset = try playback.makeAVAsset()
 ```
 
-The XCFramework is a build artifact of `youtube-tv-core`; update it from that repository's build
-script rather than editing it here.
+The XCFramework is downloaded from a versioned `youtube-tv-core` release and verified against a
+pinned SHA-256 by the SwiftPM build-tool plugin. It is not committed to this repository.
