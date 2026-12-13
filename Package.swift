@@ -13,7 +13,7 @@ let package = Package(
             path: "Sources/YouTubeTVCore",
             publicHeadersPath: "include",
             linkerSettings: [
-                .unsafeFlags(["-L", "$(PLUGIN_WORKDIR)"]),
+                .unsafeFlags(["-L", ".core"]),
                 .linkedLibrary("youtube_tv_core")
             ]
         ),
@@ -28,7 +28,7 @@ let package = Package(
             resources: [.copy("Resources/youtube-playback.js"), .copy("Resources/NSig")],
             linkerSettings: [
                 .linkedFramework("JavaScriptCore"),
-                .unsafeFlags(["-L", "$(PLUGIN_WORKDIR)"), .linkedLibrary("youtube_tv_core")
+                .unsafeFlags(["-L", ".core"]), .linkedLibrary("youtube_tv_core")
             ],
             plugins: [.plugin(name: "YouTubeTVCoreArtifact")]
         ),

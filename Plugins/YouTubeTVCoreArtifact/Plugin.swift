@@ -4,7 +4,7 @@ import PackagePlugin
 @main
 struct YouTubeTVCoreArtifact: BuildToolPlugin {
     func createBuildCommands(context: PluginContext, target: Target) async throws -> [Command] {
-        let directory = context.pluginWorkDirectory
+        let directory = context.package.directory.appending(".core")
         let archive = directory.appending("YouTubeTVCore.xcframework.zip")
         let framework = directory.appending("YouTubeTVCore.xcframework")
         let url = URL(string: "https://github.com/Cufee/youtube-tv-core/releases/download/v0.6.0/YouTubeTVCore-0.6.0.xcframework.zip")!
