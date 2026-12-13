@@ -8,14 +8,11 @@ let package = Package(
         .library(name: "YouTubeTVKit", targets: ["YouTubeTVKit"])
     ],
     targets: [
-        .target(
+        .systemLibrary(
             name: "YouTubeTVCore",
             path: "Sources/YouTubeTVCore",
-            publicHeadersPath: "include",
-            linkerSettings: [
-                .unsafeFlags(["-L", ".core"]),
-                .linkedLibrary("youtube_tv_core")
-            ]
+            pkgConfig: nil,
+            providers: []
         ),
         .target(
             name: "YouTubeTVKit",
@@ -23,8 +20,7 @@ let package = Package(
             path: "Sources/YouTubeTVKit",
             resources: [.copy("Resources/youtube-playback.js"), .copy("Resources/NSig")],
             linkerSettings: [
-                .linkedFramework("JavaScriptCore"),
-                .unsafeFlags(["-L", ".core"]), .linkedLibrary("youtube_tv_core")
+                .linkedFramework("JavaScriptCore")
             ]
         ),
         .testTarget(
