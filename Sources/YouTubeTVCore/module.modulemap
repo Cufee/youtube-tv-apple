@@ -1,9 +1,4 @@
 module YouTubeTVCore [system] {
     header "include/youtube_tv_core.h"
-    link "youtube_tv_core_tvos"
-    link "youtube_tv_core_tvos_sim"
-    link "youtube_tv_core_ios"
-    link "youtube_tv_core_sim"
-    link "youtube_tv_core_macos"
     export *
 }
