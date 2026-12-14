@@ -512,6 +512,7 @@ actor TVClientCore: YouTubeTVClient {
         if let task = playbackTasks[videoID] { return task }
         let task = Task { [weak self] in
             guard let self else { throw CancellationError() }
+            defer { await self.clearPlaybackTask(videoID: videoID) }
             let playback = try await self.resolvePlayback(videoID: videoID)
             await self.cacheResolved(playback, videoID: videoID)
             return playback
@@ -523,6 +524,10 @@ actor TVClientCore: YouTubeTVClient {
     private func cacheResolved(_ playback: YouTubeTVPlayback, videoID: String) {
         playbackTasks[videoID] = nil
         playbackCache[videoID] = (playback, clock.now())
+    }
+
+    private func clearPlaybackTask(videoID: String) {
+        playbackTasks[videoID] = nil
     }
 
     func playback(videoID: String) async throws -> YouTubeTVPlayback {

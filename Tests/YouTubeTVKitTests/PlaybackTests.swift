@@ -162,6 +162,28 @@ final class PlaybackTests: XCTestCase {
         }
     }
 
+    func testFailedPrepareCanBeRetriedAfterRecovery() async throws {
+        let world = World()
+        var attempts = 0
+        world.transport.rawRoute({ $0.url?.path.hasSuffix("youtubei/v1/player") == true }) { _ in
+            attempts += 1
+            if attempts <= 3 {
+                return HTTPResponse(statusCode: 500, body: Data())
+            }
+            return HTTPResponse(statusCode: 200, body: jsonData(self.anonymousPlayer))
+        }
+        world.stubShippedExtension(player: { _ in jsonData(self.anonymousPlayer) })
+        let client = world.client
+
+        await client.prepare(videoID: "v1")
+        await assertFails(with: .requestFailed(statusCode: 500, message: "YouTube player HTTP 500")) {
+            _ = try await client.playback(videoID: "v1")
+        }
+
+        let playback = try await client.playback(videoID: "v1")
+        XCTAssertEqual(playback.hlsManifest?.url, manifestURL)
+    }
+
     // MARK: - The shipped playback extension
 
     func testSignedOutPlaybackRunsTheShippedExtension() async throws {
