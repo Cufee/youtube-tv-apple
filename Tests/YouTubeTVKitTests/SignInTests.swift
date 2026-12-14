@@ -96,10 +96,10 @@ final class SignInTests: XCTestCase {
         XCTAssertEqual(active, account)
         // The page YouTube named for the account is kept with the session and sent back later.
         XCTAssertEqual(world.store.loadSession(accountID: account.id)?.pageID, "PAGE-ACME")
-        world.stubEmptyBrowse()
-        _ = try await world.client.library()
-        let sent = try XCTUnwrap(world.transport.requests(method: "POST", path: "youtubei/v1/browse").last)
-        XCTAssertEqual(sent.header("X-Goog-Pageid"), "PAGE-ACME")
+        let server = try RustHTTPServer(answers: [200], bodies: [[:]])
+        defer { withExtendedLifetime(server) {} }
+        _ = try await world.coreClient(server).library()
+        XCTAssertEqual(server.pageIDs, ["PAGE-ACME"])
         // The session survives a client that is created later on the same store.
         let reopened = World.clientOnStore(world)
         let persisted = try await reopened.accounts()

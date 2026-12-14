@@ -151,6 +151,7 @@ enum PlayerParser {
         now: Date,
         userAgent: String = HTTP.tvUserAgent,
         authorizedAccountID: String? = nil,
+        accountTurn: Int? = nil,
         solvedSignatures: [String: String]? = nil,
         transformURL: (URL) -> URL = { $0 }
     ) throws -> YouTubeTVPlayback {
@@ -188,7 +189,9 @@ enum PlayerParser {
             .map(\.element)
 
         let videoID = details["videoId"].string ?? ""
-        let watchTracking = watchTracking(from: response, videoID: videoID)
+        let watchTracking = accountTurn.flatMap { turn in
+            watchTracking(from: response, videoID: videoID)?.issued(inAccountTurn: turn)
+        }
         return YouTubeTVPlayback(
             videoID: videoID,
             title: details["title"].string ?? response["microformat"]["playerMicroformatRenderer"]["title"].text,

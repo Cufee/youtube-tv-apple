@@ -130,19 +130,14 @@ public protocol YouTubeTVClient: Sendable {
     /// The manifest, when there is one, and otherwise the best stream with both picture and
     /// sound are checked to be served by YouTube before they are returned.
     ///
-    /// A playback extension finds the streams: a script the library ships that asks YouTube the
-    /// way a device without an account does. Signed in, YouTube's TV client is asked for what the
-    /// extension could not play, since only an account may watch some videos. An HLS manifest is
-    /// preferred.
+    /// The portable player API resolves the streams with an optional account credential. An HLS
+    /// manifest is preferred, and the returned media is checked to be served before it is returned.
     func playback(videoID: YouTubeTVVideo.ID) async throws -> YouTubeTVPlayback
 
     /// Starts resolving a video without changing the active account or beginning playback. A
     /// later `playback(videoID:)` shares the same in-flight work and its completed result. This
     /// is an optional latency hint and returns after scheduling, not after the network finishes.
     func prepare(videoID: YouTubeTVVideo.ID) async
-
-    /// The playback extension that finds streams for a video.
-    func playbackExtension() async -> YouTubeTVPlaybackExtension
 
     // MARK: Actions (require sign-in)
 
@@ -606,25 +601,12 @@ public struct YouTubeTVVideoDetails: Hashable, Sendable {
 
 // MARK: - Playback
 
-/// A script that finds playable streams for a video when YouTube's own clients will not.
-public struct YouTubeTVPlaybackExtension: Hashable, Sendable {
-    public let id: String
-    public let name: String
-    public let version: String
-
-    public init(id: String, name: String, version: String) {
-        self.id = id
-        self.name = name
-        self.version = version
-    }
-}
-
 /// An HLS manifest that switches quality automatically while playing.
 public struct YouTubeTVHLSManifest: Hashable, Sendable {
     public let url: URL
-    /// The tallest resolution the manifest offers, when the playback extension looked.
+    /// The tallest resolution known for this manifest, when available.
     public let maxHeight: Int?
-    /// The highest frame rate the manifest offers, when the playback extension looked.
+    /// The highest frame rate known for this manifest, when available.
     public let maxFPS: Double?
 
     public init(url: URL, maxHeight: Int? = nil, maxFPS: Double? = nil) {
@@ -676,16 +658,12 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
     public let requestHeaders: [String: String]
     /// Time after which the stream URLs stop working.
     public let expiresAt: Date
-    /// The playback extension that found these streams. Nil when YouTube's TV client served them.
-    public let resolvedBy: YouTubeTVPlaybackExtension?
     /// The values YouTube credits a watch of this video to the active account by, from the answer
     /// that also served these streams. Nil when nobody is signed in or YouTube issued none.
     public let watchTracking: YouTubeTVWatchTracking?
     /// The account whose sign-in asked YouTube for these streams. Nil when YouTube served them
     /// to a viewer without an account.
     public let authorizedAccountID: String?
-    /// Internal source name for host diagnostics. Not a presentation label.
-    public var diagnosticsSource: String?
     /// Opaque transport of a generated HLS manifest. Keep the playback value alive while playing.
     public var playableAsset: YouTubeTVPlayableAsset?
 
@@ -704,7 +682,6 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
         storyboardSpec: String? = nil,
         requestHeaders: [String: String] = [:],
         expiresAt: Date,
-        resolvedBy: YouTubeTVPlaybackExtension? = nil,
         watchTracking: YouTubeTVWatchTracking? = nil,
         authorizedAccountID: String? = nil
     ) {
@@ -722,7 +699,6 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
         self.storyboardSpec = storyboardSpec
         self.requestHeaders = requestHeaders
         self.expiresAt = expiresAt
-        self.resolvedBy = resolvedBy
         self.watchTracking = watchTracking
         self.authorizedAccountID = authorizedAccountID
     }
@@ -733,9 +709,8 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
             && lhs.hlsManifest == rhs.hlsManifest && lhs.formats == rhs.formats
             && lhs.captions == rhs.captions && lhs.chapters == rhs.chapters
             && lhs.storyboardSpec == rhs.storyboardSpec && lhs.requestHeaders == rhs.requestHeaders
-            && lhs.expiresAt == rhs.expiresAt && lhs.resolvedBy == rhs.resolvedBy
+            && lhs.expiresAt == rhs.expiresAt
             && lhs.watchTracking == rhs.watchTracking && lhs.authorizedAccountID == rhs.authorizedAccountID
-            && lhs.diagnosticsSource == rhs.diagnosticsSource
     }
 
     public func hash(into hasher: inout Hasher) {
@@ -889,8 +864,8 @@ public enum YouTubeTVError: Error, Equatable, Sendable {
     case playbackVerificationRequired
     /// YouTube will not play the video.
     case playbackBlocked(YouTubeTVPlaybackBlock)
-    /// The playback extension failed. The message says how.
-    case playbackExtensionFailed(String)
+    /// The player-script solver failed. The message says how.
+    case playbackSolverFailed(String)
     /// YouTube offered no stream with a direct URL for the video.
     case streamsUnavailable
 }

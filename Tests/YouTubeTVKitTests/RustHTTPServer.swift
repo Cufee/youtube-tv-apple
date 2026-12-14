@@ -7,7 +7,7 @@ final class RustHTTPServer: @unchecked Sendable {
     private let directory: URL
     let port: UInt16
 
-    init(answers: [Int]) throws {
+    init(answers: [Int], bodies: [[String: Any]]? = nil) throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let records = directory.appendingPathComponent("requests.jsonl")
@@ -26,7 +26,7 @@ final class RustHTTPServer: @unchecked Sendable {
         ]
         let script = #"""
         import socket, json, sys
-        records, answers, answer = sys.argv[1], json.loads(sys.argv[2]), json.loads(sys.argv[3])
+        records, answers, bodies = sys.argv[1], json.loads(sys.argv[2]), json.loads(sys.argv[3])
         def record(value):
             with open(records, 'a') as file:
                 file.write(json.dumps(value) + '\n')
@@ -34,7 +34,7 @@ final class RustHTTPServer: @unchecked Sendable {
         s.bind(('127.0.0.1', 0))
         s.listen()
         print(s.getsockname()[1], flush=True)
-        for status in answers:
+        for status, body_answer in zip(answers, bodies):
             connection, _ = s.accept()
             request = b''
             while b'\r\n\r\n' not in request:
@@ -46,17 +46,19 @@ final class RustHTTPServer: @unchecked Sendable {
             request = (head + b'\r\n\r\n' + body).decode()
             lines = request.splitlines()
             authorization = next((line.split(':', 1)[1].strip() for line in lines if line.lower().startswith('authorization:')), None)
-            record({'authorization': authorization, 'body': lines[-1]})
-            payload = json.dumps(answer).encode() if status == 200 else b''
+            page_id = next((line.split(':', 1)[1].strip() for line in lines if line.lower().startswith('x-goog-pageid:')), None)
+            record({'authorization': authorization, 'page_id': page_id, 'path': lines[0].split(' ')[1], 'body': lines[-1]})
+            payload = json.dumps(body_answer).encode() if status == 200 or body_answer else b''
             connection.sendall(('HTTP/1.1 %d OK\r\nContent-Length: %d\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n' % (status, len(payload))).encode() + payload)
             connection.close()
         s.close()
         """#
-        let answerJSON = try String(data: JSONSerialization.data(withJSONObject: answer), encoding: .utf8).unwrap()
+        let responseBodies = bodies ?? Array(repeating: answer, count: answers.count)
+        let bodiesJSON = try String(data: JSONSerialization.data(withJSONObject: responseBodies), encoding: .utf8).unwrap()
         let answersJSON = try String(data: JSONSerialization.data(withJSONObject: answers), encoding: .utf8).unwrap()
         process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        process.arguments = ["-c", script, records.path, answersJSON, answerJSON]
+        process.arguments = ["-c", script, records.path, answersJSON, bodiesJSON]
         let output = Pipe()
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
@@ -77,6 +79,14 @@ final class RustHTTPServer: @unchecked Sendable {
 
     var authorizations: [String?] {
         requests.map { $0["authorization"] as? String }
+    }
+
+    var paths: [String] {
+        requests.compactMap { $0["path"] as? String }
+    }
+
+    var pageIDs: [String?] {
+        requests.map { $0["page_id"] as? String }
     }
 
     var bodies: [[String: Any]] {

@@ -1,14 +1,32 @@
 import Foundation
 import YouTubeTVCore
 
-/// Calls the portable Rust core through its C ABI. The core owns the protocol shapes; the host
-/// owns sessions, the JavaScript solver and the player.
+/// Calls the portable core through its player and control C APIs.
 enum RustCore {
-    static func call(_ request: [String: Any]) async throws -> Data {
-        let body = try JSONSerialization.data(withJSONObject: request)
-        return try await Task.detached(priority: .userInitiated) {
+    static func player(_ body: Data) async throws -> Data {
+        try await call(body, surface: .player)
+    }
+
+    static func control(_ body: Data) async throws -> Data {
+        try await call(body, surface: .control)
+    }
+
+    private enum Surface {
+        case player
+        case control
+    }
+
+    private static func call(_ body: Data, surface: Surface) async throws -> Data {
+        try await Task.detached(priority: .userInitiated) {
             let text = String(decoding: body, as: UTF8.self)
-            guard let answer = yttv_call(text) else {
+            let answer: UnsafeMutablePointer<CChar>?
+            switch surface {
+            case .player:
+                answer = yttv_player_call(text)
+            case .control:
+                answer = yttv_control_call(text)
+            }
+            guard let answer else {
                 throw YouTubeTVError.invalidResponse
             }
             defer { yttv_string_free(answer) }
@@ -19,10 +37,19 @@ enum RustCore {
     static func object(from data: Data) throws -> JSON {
         let json = JSON(data: data)
         guard json["ok"].bool == true else {
-            throw YouTubeTVError.requestFailed(
-                statusCode: json["error"]["status"].int,
-                message: json["error"]["message"].string ?? "The Rust core refused the request."
-            )
+            let code = json["error"]["code"].string
+            let status = json["error"]["status"].int
+            let message = json["error"]["message"].string ?? "The core refused the request."
+            if code == "auth_required", status == nil {
+                throw YouTubeTVError.notSignedIn
+            }
+            if code == "network" {
+                throw YouTubeTVError.network(message)
+            }
+            if code == "invalid_response" {
+                throw YouTubeTVError.invalidResponse
+            }
+            throw YouTubeTVError.requestFailed(statusCode: status, message: message)
         }
         return json["result"]
     }

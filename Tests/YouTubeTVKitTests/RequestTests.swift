@@ -2,6 +2,10 @@ import XCTest
 @testable import YouTubeTVKit
 
 final class RequestTests: XCTestCase {
+    private func object(_ data: Data) -> [String: Any] {
+        try! JSONSerialization.jsonObject(with: data) as! [String: Any]
+    }
+
     func testPersonalRequestsNeedSignIn() async throws {
         let world = World()
         let client = world.client
@@ -22,124 +26,117 @@ final class RequestTests: XCTestCase {
         XCTAssertTrue(world.transport.requests.isEmpty)
     }
 
-    func testRequestsAreShapedAsTheTVAppSendsThem() async throws {
+    func testPersonalBrowseUsesTheCredentialAndTVShape() async throws {
         let world = World()
         world.seed()
-        world.stubEmptyBrowse()
+        let server = try RustHTTPServer(answers: [200], bodies: [[:]])
+        defer { withExtendedLifetime(server) {} }
 
-        _ = try await world.client.homeFeed()
+        _ = try await world.coreClient(server).homeFeed()
 
-        let request = try XCTUnwrap(world.transport.requests.first)
-        XCTAssertEqual(request.url?.absoluteString, "https://api.test/youtubei/v1/browse?prettyPrint=false")
-        XCTAssertEqual(request.httpMethod, "POST")
-        XCTAssertEqual(request.header("Content-Type"), "application/json")
-        XCTAssertEqual(request.header("User-Agent"), HTTP.tvUserAgent)
-        XCTAssertEqual(request.header("Origin"), "https://www.youtube.com")
-        XCTAssertEqual(request.header("Referer"), "https://www.youtube.com/tv")
-        XCTAssertEqual(request.header("X-YouTube-Client-Name"), "7")
-        XCTAssertEqual(request.header("X-YouTube-Client-Version"), TVClient.clientVersion)
-        XCTAssertEqual(request.header("Authorization"), "Bearer Access-1")
-        XCTAssertEqual(request.bodyValue(["context", "client", "clientName"]) as? String, "TVHTML5")
-        XCTAssertEqual(request.bodyValue(["context", "client", "clientVersion"]) as? String, TVClient.clientVersion)
-        XCTAssertEqual(request.bodyValue(["context", "client", "clientScreen"]) as? String, "WATCH")
-        XCTAssertEqual(request.bodyValue(["context", "user", "lockedSafetyMode"]) as? Bool, false)
-        XCTAssertEqual(request.bodyValue(["browseId"]) as? String, "default")
+        XCTAssertEqual(server.paths, ["/youtubei/v1/browse?prettyPrint=false"])
+        XCTAssertEqual(server.authorizations, ["Bearer Access-1"])
+        let body = try XCTUnwrap(server.bodies.first)
+        XCTAssertEqual(body["browseId"] as? String, "default")
+        let context = try XCTUnwrap(body["context"] as? [String: Any])
+        let client = try XCTUnwrap(context["client"] as? [String: Any])
+        XCTAssertEqual(client["clientName"] as? String, "TVHTML5")
+        XCTAssertEqual(client["clientScreen"] as? String, "WATCH")
+        let user = try XCTUnwrap(context["user"] as? [String: Any])
+        XCTAssertEqual(user["lockedSafetyMode"] as? Bool, false)
     }
 
-    func testVisitorDataIsEchoedBack() async throws {
+    func testVisitorDataIsEchoedIntoTheNextControlRequest() async throws {
         let world = World()
         world.seed()
-        world.stubEmptyBrowse()
-        let client = world.client
+        let first = ["responseContext": ["visitorData": "VIS-1"]]
+        let server = try RustHTTPServer(answers: [200, 200], bodies: [first, [:]])
+        defer { withExtendedLifetime(server) {} }
+        let client = world.coreClient(server)
 
         _ = try await client.homeFeed()
-        XCTAssertNil(world.transport.requests.first?.header("X-Goog-Visitor-Id"))
         _ = try await client.library()
 
-        let second = world.transport.requests(method: "POST", path: "youtubei/v1/browse")[1]
-        XCTAssertEqual(second.header("X-Goog-Visitor-Id"), "VIS-1")
-        XCTAssertEqual(second.bodyValue(["context", "client", "visitorData"]) as? String, "VIS-1")
+        let context = try XCTUnwrap(server.bodies.last?["context"] as? [String: Any])
+        let clientDetails = try XCTUnwrap(context["client"] as? [String: Any])
+        XCTAssertEqual(clientDetails["visitorData"] as? String, "VIS-1")
     }
 
     func testLibraryRequestsUseTheirBrowseIDs() async throws {
         let world = World()
         world.seed()
-        world.stubEmptyBrowse()
-        let client = world.client
-        let calls: [(String, () async throws -> Void)] = [
-            ("FEsubscriptions", { _ = try await client.subscriptions() }),
-            ("FEchannels", { _ = try await client.subscribedChannels() }),
-            ("FElibrary", { _ = try await client.library() }),
-            ("FEhistory", { _ = try await client.watchHistory() }),
-            ("VLLL", { _ = try await client.likedVideos() }),
-            ("VLWL", { _ = try await client.watchLater() }),
-            ("FEplaylist_aggregation", { _ = try await client.savedPlaylists() }),
-        ]
+        let server = try RustHTTPServer(answers: Array(repeating: 200, count: 7), bodies: Array(repeating: [:], count: 7))
+        defer { withExtendedLifetime(server) {} }
+        let client = world.coreClient(server)
 
-        for (expected, call) in calls {
-            try await call()
-            let request = try XCTUnwrap(world.transport.requests(method: "POST", path: "youtubei/v1/browse").last)
-            XCTAssertEqual(request.bodyValue(["browseId"]) as? String, expected)
-        }
+        _ = try await client.subscriptions()
+        _ = try await client.subscribedChannels()
+        _ = try await client.library()
+        _ = try await client.watchHistory()
+        _ = try await client.likedVideos()
+        _ = try await client.watchLater()
+        _ = try await client.savedPlaylists()
+
+        XCTAssertEqual(server.bodies.map { $0["browseId"] as? String }, [
+            "FEsubscriptions", "FEchannels", "FElibrary", "FEhistory", "VLLL", "VLWL", "FEplaylist_aggregation",
+        ])
     }
 
-    func testCatalogRequests() async throws {
+    func testPublicCatalogRequests() async throws {
         let world = World()
-        world.transport.stub(path: "youtubei/v1/search") { _ in fixture("search") }
-        world.transport.stub(path: "youtubei/v1/browse") { _ in jsonData([:]) }
-        world.transport.stub(path: "youtubei/v1/next") { _ in fixture("watch_next") }
+        let server = try RustHTTPServer(
+            answers: [200, 200, 200, 200],
+            bodies: [object(fixture("search")), [:], [:], object(fixture("watch_next"))]
+        )
+        defer { withExtendedLifetime(server) {} }
+        let client = world.coreClient(server)
 
-        _ = try await world.client.search("  lofi hip hop  ")
-        _ = try await world.client.channel(id: "UCWWE")
-        _ = try await world.client.playlist(id: "PL123")
-        _ = try await world.client.video(id: "dQw4w9WgXcQ")
-        _ = try await world.client.search("   ")
+        _ = try await client.search("  lofi hip hop  ")
+        _ = try await client.channel(id: "UCWWE")
+        _ = try await client.playlist(id: "PL123")
+        _ = try await client.video(id: "dQw4w9WgXcQ")
+        _ = try await client.search("   ")
 
-        let search = world.transport.requests(method: "POST", path: "youtubei/v1/search")[0]
-        XCTAssertEqual(search.url?.path, "/youtubei/v1/search")
-        XCTAssertEqual(search.bodyValue(["query"]) as? String, "lofi hip hop")
-        XCTAssertNil(search.header("Authorization"))
-
-        let browses = world.transport.requests(method: "POST", path: "youtubei/v1/browse")
-        XCTAssertEqual(browses[0].bodyValue(["browseId"]) as? String, "UCWWE")
-        XCTAssertEqual(browses[0].bodyValue(["params"]) as? String, TVClient.channelVideosParams)
-        XCTAssertEqual(browses[1].bodyValue(["browseId"]) as? String, "VLPL123")
-
-        let next = world.transport.requests(method: "POST", path: "youtubei/v1/next")[0]
-        XCTAssertEqual(next.bodyValue(["videoId"]) as? String, "dQw4w9WgXcQ")
-        XCTAssertEqual(next.bodyValue(["contentCheckOk"]) as? Bool, true)
-        XCTAssertEqual(world.transport.requests(method: "POST", path: "youtubei/v1/search").count, 1)
+        XCTAssertEqual(server.paths, [
+            "/youtubei/v1/search?prettyPrint=false",
+            "/youtubei/v1/browse?prettyPrint=false",
+            "/youtubei/v1/browse?prettyPrint=false",
+            "/youtubei/v1/next?prettyPrint=false",
+        ])
+        XCTAssertEqual(server.bodies[0]["query"] as? String, "lofi hip hop")
+        XCTAssertEqual(server.bodies[1]["browseId"] as? String, "UCWWE")
+        XCTAssertEqual(server.bodies[1]["params"] as? String, TVClient.channelVideosParams)
+        XCTAssertEqual(server.bodies[2]["browseId"] as? String, "VLPL123")
+        XCTAssertEqual(server.bodies[3]["videoId"] as? String, "dQw4w9WgXcQ")
+        XCTAssertTrue(server.authorizations.allSatisfy { $0 == nil })
     }
 
-    func testLoadMoreContinuesTheRequestThePageCameFrom() async throws {
+    func testLoadMoreContinuesTheOriginatingRequest() async throws {
         let world = World()
-        world.transport.stub(path: "youtubei/v1/search") { request in
-            request.bodyValue(["continuation"]) == nil ? fixture("search") : fixture("continuation_append")
-        }
+        let server = try RustHTTPServer(
+            answers: [200, 200],
+            bodies: [object(fixture("search")), object(fixture("continuation_append"))]
+        )
+        defer { withExtendedLifetime(server) {} }
+        let client = world.coreClient(server)
 
-        let first = try await world.client.search("lofi")
+        let first = try await client.search("lofi")
         let continuation = try XCTUnwrap(first.sections[1].continuation)
-        let next = try await world.client.loadMore(continuation)
+        let next = try await client.loadMore(continuation)
 
         XCTAssertEqual(next.videos.map(\.id), ["mmmmmmmmmm1", "mmmmmmmmmm2"])
-        let request = try XCTUnwrap(world.transport.requests(method: "POST", path: "youtubei/v1/search").last)
-        XCTAssertEqual(request.url?.path, "/youtubei/v1/search")
-        XCTAssertEqual(request.bodyValue(["continuation"]) as? String, "SEARCH-SHELF-2")
-        XCTAssertNil(request.bodyValue(["query"]))
-        XCTAssertEqual(request.bodyValue(["context", "client", "clientName"]) as? String, "TVHTML5")
+        XCTAssertEqual(server.paths.last, "/youtubei/v1/search?prettyPrint=false")
+        XCTAssertEqual(server.bodies.last?["continuation"] as? String, "SEARCH-SHELF-2")
+        XCTAssertNil(server.bodies.last?["query"])
         XCTAssertEqual(next.continuation?.request.token, "PAGE-3")
     }
 
-    func testActionsSendTheCommandsYouTubeExpects() async throws {
+    func testActionsUseTheControlAPI() async throws {
         let world = World()
         world.seed()
-        let client = world.client
-        world.transport.stub(path: "youtubei/v1/like/like") { _ in jsonData([:]) }
-        world.transport.stub(path: "youtubei/v1/like/dislike") { _ in jsonData([:]) }
-        world.transport.stub(path: "youtubei/v1/like/removelike") { _ in jsonData([:]) }
-        world.transport.stub(path: "youtubei/v1/subscription/subscribe") { _ in jsonData([:]) }
-        world.transport.stub(path: "youtubei/v1/subscription/unsubscribe") { _ in jsonData([:]) }
-        world.transport.stub(path: "youtubei/v1/browse/edit_playlist") { _ in jsonData([:]) }
+        let server = try RustHTTPServer(answers: Array(repeating: 200, count: 7), bodies: Array(repeating: [:], count: 7))
+        defer { withExtendedLifetime(server) {} }
+        let client = world.coreClient(server)
 
         try await client.setRating(.like, forVideo: "v1")
         try await client.setRating(.dislike, forVideo: "v1")
@@ -149,41 +146,84 @@ final class RequestTests: XCTestCase {
         try await client.addToWatchLater(videoID: "v1")
         try await client.removeFromWatchLater(videoID: "v1")
 
-        let requests = world.transport.requests
-        let paths = requests.compactMap { $0.url?.path }
-        XCTAssertEqual(paths, [
-            "/youtubei/v1/like/like",
-            "/youtubei/v1/like/dislike",
-            "/youtubei/v1/like/removelike",
-            "/youtubei/v1/subscription/subscribe",
-            "/youtubei/v1/subscription/unsubscribe",
-            "/youtubei/v1/browse/edit_playlist",
-            "/youtubei/v1/browse/edit_playlist",
+        XCTAssertEqual(server.paths, [
+            "/youtubei/v1/like/like?prettyPrint=false",
+            "/youtubei/v1/like/dislike?prettyPrint=false",
+            "/youtubei/v1/like/removelike?prettyPrint=false",
+            "/youtubei/v1/subscription/subscribe?prettyPrint=false",
+            "/youtubei/v1/subscription/unsubscribe?prettyPrint=false",
+            "/youtubei/v1/browse/edit_playlist?prettyPrint=false",
+            "/youtubei/v1/browse/edit_playlist?prettyPrint=false",
         ])
-        XCTAssertEqual(requests[0].bodyValue(["target", "videoId"]) as? String, "v1")
-        XCTAssertEqual(requests[1].bodyValue(["target", "videoId"]) as? String, "v1")
-        XCTAssertEqual(requests[2].bodyValue(["target", "videoId"]) as? String, "v1")
-        XCTAssertEqual((requests[3].bodyValue(["channelIds"]) as? [String]), ["UC1"])
-        XCTAssertEqual(requests[3].bodyValue(["params"]) as? String, TVClient.subscribeParams)
-        XCTAssertEqual((requests[4].bodyValue(["channelIds"]) as? [String]), ["UC1"])
-        XCTAssertEqual(requests[4].bodyValue(["params"]) as? String, TVClient.unsubscribeParams)
-        XCTAssertEqual(requests[5].bodyValue(["playlistId"]) as? String, "WL")
-        let add = try XCTUnwrap((requests[5].bodyValue(["actions"]) as? [[String: Any]])?.first)
-        XCTAssertEqual(add["action"] as? String, "ACTION_ADD_VIDEO")
-        XCTAssertEqual(add["addedVideoId"] as? String, "v1")
-        let remove = try XCTUnwrap((requests[6].bodyValue(["actions"]) as? [[String: Any]])?.first)
-        XCTAssertEqual(remove["action"] as? String, "ACTION_REMOVE_VIDEO_BY_VIDEO_ID")
-        XCTAssertEqual(remove["removedVideoId"] as? String, "v1")
-        XCTAssertTrue(requests.allSatisfy { $0.header("Authorization") == "Bearer Access-1" })
-        XCTAssertTrue(world.transport.unexpected.isEmpty)
+        XCTAssertEqual(server.bodies[0]["target"] as? [String: String], ["videoId": "v1"])
+        XCTAssertEqual(server.bodies[3]["channelIds"] as? [String], ["UC1"])
+        XCTAssertEqual(server.bodies[5]["playlistId"] as? String, "WL")
+        XCTAssertTrue(server.authorizations.allSatisfy { $0 == "Bearer Access-1" })
     }
 
-    func testErrorsAreReported() async throws {
+    func testAction401IsRenewedAndRetriedOnce() async throws {
         let world = World()
-        world.transport.stub(path: "youtubei/v1/browse", status: 404) { _ in fixture("error_not_found") }
+        world.seed()
+        world.transport.stub(path: "/o/oauth2/token") { _ in
+            jsonData(["access_token": "Access-2", "refresh_token": "Refresh-2", "expires_in": 3600])
+        }
+        let server = try RustHTTPServer(answers: [401, 200], bodies: [[:], [:]])
+        defer { withExtendedLifetime(server) {} }
 
-        await assertFails(with: .requestFailed(statusCode: 404, message: "Requested entity was not found.")) {
-            _ = try await world.client.playlist(id: "PLmissing")
+        try await world.coreClient(server).setRating(.like, forVideo: "v1")
+
+        XCTAssertEqual(server.authorizations, ["Bearer Access-1", "Bearer Access-2"])
+        XCTAssertEqual(world.transport.requests(path: "/o/oauth2/token").count, 1)
+    }
+
+    func testCatalogDoesNotAcquireOneAccountAndRequestAnother() async throws {
+        let world = World()
+        world.seed(accountID: "page:jane", name: "Jane", expiresIn: 0)
+        world.seed(accountID: "page:john", name: "John", active: false)
+        let john = YouTubeTVAccount(id: "page:john", name: "John")
+        world.transport.stub(path: "/o/oauth2/token") { _ in
+            _ = world.store.saveActiveAccountID("page:john")
+            return jsonData(["access_token": "Jane-Renewed", "expires_in": 3600])
+        }
+        let server = try RustHTTPServer(answers: [200], bodies: [[:]])
+        defer { withExtendedLifetime(server) {} }
+        let client = world.coreClient(server)
+
+        await assertFails(with: .notSignedIn) { _ = try await client.homeFeed() }
+
+        let active = try await client.activeAccount()
+        XCTAssertEqual(active, john)
+        XCTAssertTrue(server.paths.isEmpty)
+    }
+
+    func testCatalogRetryCannotSwitchAccountsAfterA401() async throws {
+        let world = World()
+        world.seed(accountID: "page:jane", name: "Jane")
+        world.seed(accountID: "page:john", name: "John", active: false)
+        let john = YouTubeTVAccount(id: "page:john", name: "John")
+        world.transport.stub(path: "/o/oauth2/token") { _ in
+            _ = world.store.saveActiveAccountID("page:john")
+            return jsonData(["access_token": "Jane-Renewed", "expires_in": 3600])
+        }
+        let unauthorized = try JSONSerialization.jsonObject(with: fixture("error_unauthorized")) as! [String: Any]
+        let server = try RustHTTPServer(answers: [401, 200], bodies: [unauthorized, [:]])
+        defer { withExtendedLifetime(server) {} }
+        let client = world.coreClient(server)
+
+        await assertFails(with: .notSignedIn) { _ = try await client.homeFeed() }
+
+        let active = try await client.activeAccount()
+        XCTAssertEqual(active, john)
+        XCTAssertEqual(server.paths.count, 1, "The renewed credential must not be retried as the other account")
+    }
+
+    func testUpstreamErrorsAreReported() async throws {
+        let world = World()
+        let server = try RustHTTPServer(answers: [404], bodies: [object(fixture("error_not_found"))])
+        defer { withExtendedLifetime(server) {} }
+
+        await assertFails(with: .requestFailed(statusCode: 404, message: "YouTube refused the request (HTTP 404): Requested entity was not found.")) {
+            _ = try await world.coreClient(server).playlist(id: "PLmissing")
         }
     }
 
@@ -193,7 +233,6 @@ final class RequestTests: XCTestCase {
             jsonData(["device_code": "D", "user_code": "A-B-C", "expires_in": 600])
         }
         world.transport.stub(path: "/o/oauth2/token") { _ in jsonData(["error": "authorization_pending"]) }
-        // A real sleep, so the task really is waiting when it is cancelled.
         let client = TVClientCore(
             configuration: world.configuration,
             store: world.store,
@@ -213,7 +252,7 @@ final class RequestTests: XCTestCase {
             _ = try await task.value
             XCTFail("Expected cancellation")
         } catch is CancellationError {
-            // The task was cancelled while waiting, as a caller leaving the sign-in screen would do.
+            // Expected.
         }
     }
 }

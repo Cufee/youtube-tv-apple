@@ -60,7 +60,7 @@ private final class NSigRuntime: @unchecked Sendable {
         failure = nil
         let result = context.evaluateScript(input)
         if let failure {
-            throw YouTubeTVError.playbackExtensionFailed("The \(kind.displayName) solver failed: \(failure)")
+            throw YouTubeTVError.playbackSolverFailed("The \(kind.displayName) solver failed: \(failure)")
         }
         guard let result, result.isObject, let object = result.toDictionary() else {
             throw YouTubeTVError.invalidResponse
@@ -85,13 +85,13 @@ private final class NSigRuntime: @unchecked Sendable {
     }
 
     private func solverFailure(_ message: String?, kind: NSigSolver.ChallengeKind) -> YouTubeTVError {
-        .playbackExtensionFailed("The \(kind.displayName) solver failed. \(message ?? "YouTube's player script changed.")")
+        .playbackSolverFailed("The \(kind.displayName) solver failed. \(message ?? "YouTube's player script changed.")")
     }
 
     private func makeContext() throws -> JSContext {
         if let context { return context }
         guard let context = JSContext() else {
-            throw YouTubeTVError.playbackExtensionFailed("JavaScript could not be started.")
+            throw YouTubeTVError.playbackSolverFailed("JavaScript could not be started.")
         }
         context.exceptionHandler = { [weak self] _, exception in
             self?.failure = exception?.toString()
@@ -99,12 +99,12 @@ private final class NSigRuntime: @unchecked Sendable {
         for name in ["polyfill", "meriyah-6.1.4.min", "astring-1.9.0.min", "yt.solver.core"] {
             guard let url = Bundle.module.url(forResource: name, withExtension: "js", subdirectory: "NSig"),
                   let source = try? String(contentsOf: url, encoding: .utf8) else {
-                throw YouTubeTVError.playbackExtensionFailed("The n-parameter solver is missing.")
+                throw YouTubeTVError.playbackSolverFailed("The n-parameter solver is missing.")
             }
             failure = nil
             context.evaluateScript(source)
             if let failure {
-                throw YouTubeTVError.playbackExtensionFailed("The n-parameter solver failed: \(failure)")
+                throw YouTubeTVError.playbackSolverFailed("The n-parameter solver failed: \(failure)")
             }
         }
         self.context = context

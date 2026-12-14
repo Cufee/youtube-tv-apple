@@ -5,8 +5,9 @@ Apple adapter for the portable [youtube-tv-core](https://github.com/Cufee/youtub
 The package provides:
 
 - TV device sign-in and account sessions in the Keychain.
-- InnerTube catalog and player requests over `URLSession`.
-- JavaScriptCore execution for the n-parameter solver and playback extension.
+- Core player resolution with an optional account credential and no separate anonymous workflow.
+- Core control calls for catalog, account actions, and watch reports.
+- JavaScriptCore execution only for player-script challenges.
 - Playback preparation with deduplication and short-lived caching.
 - Generated HLS through `AVAssetResourceLoader`, including separate video/audio streams,
   language tracks, and MP4 `sidx` fragments.

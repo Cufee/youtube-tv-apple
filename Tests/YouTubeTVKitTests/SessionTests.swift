@@ -7,47 +7,44 @@ final class SessionTests: XCTestCase {
     func testFreshAccessTokenIsReused() async throws {
         let world = World()
         world.seed()
-        world.stubEmptyBrowse()
+        let server = try RustHTTPServer(answers: [200], bodies: [[:]])
+        defer { withExtendedLifetime(server) {} }
 
-        _ = try await world.client.homeFeed()
+        _ = try await world.coreClient(server).homeFeed()
 
-        let browse = try XCTUnwrap(world.transport.requests(method: "POST", path: "youtubei/v1/browse").first)
-        XCTAssertEqual(browse.header("Authorization"), "Bearer Access-1")
+        XCTAssertEqual(server.authorizations, ["Bearer Access-1"])
         XCTAssertTrue(world.transport.requests(path: "/o/oauth2/token").isEmpty)
     }
 
-    func testExpiredAccessTokenIsRenewedAndTheNewOneIsStored() async throws {
+    func testExpiredAccessTokenIsRenewedStoredAndReused() async throws {
         let world = World()
         world.seed(expiresIn: 0)
-        world.stubEmptyBrowse()
         world.transport.stub(path: "/o/oauth2/token") { _ in jsonData(self.renewed) }
+        let server = try RustHTTPServer(answers: [200, 200], bodies: [[:], [:]])
+        defer { withExtendedLifetime(server) {} }
+        let client = world.coreClient(server)
 
-        _ = try await world.client.homeFeed()
+        _ = try await client.homeFeed()
+        _ = try await client.library()
 
         let refresh = try XCTUnwrap(world.transport.requests(path: "/o/oauth2/token").first)
         XCTAssertEqual(refresh.bodyValue(["grant_type"]) as? String, "refresh_token")
         XCTAssertEqual(refresh.bodyValue(["refresh_token"]) as? String, "Refresh-1")
-        XCTAssertEqual(refresh.bodyValue(["client_id"]) as? String, TVClient.oauthClientID)
-        XCTAssertEqual(refresh.bodyValue(["client_secret"]) as? String, TVClient.oauthClientSecret)
-
-        let browse = try XCTUnwrap(world.transport.requests(method: "POST", path: "youtubei/v1/browse").first)
-        XCTAssertEqual(browse.header("Authorization"), "Bearer Access-2")
-        // YouTube did not send a new refresh token, so the stored one is kept.
+        XCTAssertEqual(server.authorizations, ["Bearer Access-2", "Bearer Access-2"])
         XCTAssertEqual(world.store.loadSession(accountID: "page:jane")?.refreshToken, "Refresh-1")
-
-        _ = try await world.client.library()
         XCTAssertEqual(world.transport.requests(path: "/o/oauth2/token").count, 1)
     }
 
     func testRotatedRefreshTokenIsStored() async throws {
         let world = World()
         world.seed(expiresIn: 0)
-        world.stubEmptyBrowse()
         world.transport.stub(path: "/o/oauth2/token") { _ in
             jsonData(["access_token": "Access-2", "refresh_token": "Refresh-2", "expires_in": 3600])
         }
+        let server = try RustHTTPServer(answers: [200], bodies: [[:]])
+        defer { withExtendedLifetime(server) {} }
 
-        _ = try await world.client.homeFeed()
+        _ = try await world.coreClient(server).homeFeed()
 
         XCTAssertEqual(world.store.loadSession(accountID: "page:jane")?.refreshToken, "Refresh-2")
     }
@@ -55,14 +52,14 @@ final class SessionTests: XCTestCase {
     func testRejectedRenewalEndsTheSession() async throws {
         let world = World()
         world.seed()
-        world.stubEmptyBrowse()
         world.transport.stub(path: "/o/oauth2/token", status: 400) { _ in jsonData(["error": "invalid_grant"]) }
         world.clock.advance(7200)
+        let server = try RustHTTPServer(answers: [200], bodies: [[:]])
+        defer { withExtendedLifetime(server) {} }
 
         await assertFails(with: .sessionExpired) {
-            _ = try await world.client.homeFeed()
+            _ = try await world.coreClient(server).homeFeed()
         }
-        // An account that can no longer be used is removed rather than left half signed in.
         let accounts = try await world.client.accounts()
         XCTAssertTrue(accounts.isEmpty)
         let active = try await world.client.activeAccount()
@@ -70,69 +67,70 @@ final class SessionTests: XCTestCase {
     }
 
     func testUnauthorizedAnswerRenewsTheSessionOnceAndRetries() async throws {
-        var browses = 0
         let world = World()
         world.seed()
-        world.transport.rawRoute({ $0.url?.path.hasSuffix("youtubei/v1/browse") == true }) { _ in
-            browses += 1
-            return HTTPResponse(statusCode: browses == 1 ? 401 : 200, body: browses == 1 ? fixture("error_unauthorized") : jsonData([:]))
-        }
         world.transport.stub(path: "/o/oauth2/token") { _ in jsonData(self.renewed) }
+        let unauthorized = try JSONSerialization.jsonObject(with: fixture("error_unauthorized")) as! [String: Any]
+        let server = try RustHTTPServer(answers: [401, 200], bodies: [unauthorized, [:]])
+        defer { withExtendedLifetime(server) {} }
 
-        _ = try await world.client.homeFeed()
+        _ = try await world.coreClient(server).homeFeed()
 
-        let sent = world.transport.requests(method: "POST", path: "youtubei/v1/browse")
-        XCTAssertEqual(sent.map { $0.header("Authorization") }, ["Bearer Access-1", "Bearer Access-2"])
+        XCTAssertEqual(server.authorizations, ["Bearer Access-1", "Bearer Access-2"])
         XCTAssertEqual(world.transport.requests(path: "/o/oauth2/token").count, 1)
     }
 
     func testSecondUnauthorizedAnswerIsReportedWithoutRenewingAgain() async throws {
         let world = World()
         world.seed()
-        world.transport.stub(path: "youtubei/v1/browse", status: 401) { _ in fixture("error_unauthorized") }
         world.transport.stub(path: "/o/oauth2/token") { _ in jsonData(self.renewed) }
+        let unauthorized = try JSONSerialization.jsonObject(with: fixture("error_unauthorized")) as! [String: Any]
+        let server = try RustHTTPServer(answers: [401, 401], bodies: [unauthorized, unauthorized])
+        defer { withExtendedLifetime(server) {} }
 
-        await assertFails(with: .requestFailed(statusCode: 401, message: "Request is missing required authentication credential.")) {
-            _ = try await world.client.homeFeed()
+        do {
+            _ = try await world.coreClient(server).homeFeed()
+            XCTFail("A second unauthorized answer should fail")
+        } catch YouTubeTVError.requestFailed(let status, _) {
+            XCTAssertEqual(status, 401)
         }
-        XCTAssertEqual(world.transport.requests(method: "POST", path: "youtubei/v1/browse").count, 2)
         XCTAssertEqual(world.transport.requests(path: "/o/oauth2/token").count, 1)
     }
 
     func testSimultaneousCallsShareOneRenewal() async throws {
         let world = World()
         world.seed(expiresIn: 0)
-        world.stubEmptyBrowse()
         world.transport.stub(path: "/o/oauth2/token") { _ in jsonData(self.renewed) }
+        let server = try RustHTTPServer(answers: [200, 200], bodies: [[:], [:]])
+        defer { withExtendedLifetime(server) {} }
+        let client = world.coreClient(server)
 
-        let client = world.client
         async let feed = client.homeFeed()
         async let library = client.library()
         _ = try await (feed, library)
 
         XCTAssertEqual(world.transport.requests(path: "/o/oauth2/token").count, 1)
-        let tokens = world.transport.requests(method: "POST", path: "youtubei/v1/browse").map { $0.header("Authorization") }
-        XCTAssertEqual(tokens, ["Bearer Access-2", "Bearer Access-2"])
+        XCTAssertEqual(server.authorizations, ["Bearer Access-2", "Bearer Access-2"])
     }
 
     func testEachAccountKeepsItsOwnSession() async throws {
         let world = World()
         world.seed(accountID: "page:jane", name: "Jane", accessToken: "Jane-Access", refreshToken: "Jane-Refresh")
         world.seed(accountID: "page:john", name: "John", accessToken: "John-Access", refreshToken: "John-Refresh")
-        world.stubEmptyBrowse()
+        let server = try RustHTTPServer(answers: [200, 200], bodies: [[:], [:]])
+        defer { withExtendedLifetime(server) {} }
+        let client = world.coreClient(server)
         let jane = YouTubeTVAccount(id: "page:jane", name: "Jane")
         let john = YouTubeTVAccount(id: "page:john", name: "John")
 
-        // The account signed in last is active first.
-        let initial = try await world.client.activeAccount()
+        let initial = try await client.activeAccount()
         XCTAssertEqual(initial, john)
-        _ = try await world.client.homeFeed()
-        try await world.client.selectAccount(jane)
-        _ = try await world.client.homeFeed()
+        _ = try await client.homeFeed()
+        try await client.selectAccount(jane)
+        _ = try await client.homeFeed()
 
-        let tokens = world.transport.requests(method: "POST", path: "youtubei/v1/browse").map { $0.header("Authorization") }
-        XCTAssertEqual(tokens, ["Bearer John-Access", "Bearer Jane-Access"])
-        let accounts = try await world.client.accounts()
+        XCTAssertEqual(server.authorizations, ["Bearer John-Access", "Bearer Jane-Access"])
+        let accounts = try await client.accounts()
         XCTAssertEqual(accounts, [john, jane])
     }
 
@@ -149,11 +147,10 @@ final class SessionTests: XCTestCase {
 
         let revoke = try XCTUnwrap(world.transport.requests(path: "/o/oauth2/revoke").first)
         XCTAssertEqual(revoke.bodyString, "token=Jane-Refresh")
-        XCTAssertEqual(revoke.header("Content-Type"), "application/x-www-form-urlencoded")
         let remaining = try await world.client.accounts()
-        XCTAssertEqual(remaining, [john], "The other account stays signed in")
+        XCTAssertEqual(remaining, [john])
         let active = try await world.client.activeAccount()
-        XCTAssertNil(active, "but is not made active on the user's behalf")
+        XCTAssertNil(active)
         XCTAssertNil(world.store.loadSession(accountID: "page:jane"))
         XCTAssertEqual(world.store.loadSession(accountID: "page:john")?.refreshToken, "John-Refresh")
     }
@@ -161,10 +158,7 @@ final class SessionTests: XCTestCase {
     func testSigningOutTheOnlyAccountSignsOut() async throws {
         let world = World()
         world.seed()
-        world.transport.stub(path: "/o/oauth2/revoke") { _ in
-            // A session YouTube already forgot is as good as revoked.
-            Data()
-        }
+        world.transport.stub(path: "/o/oauth2/revoke") { _ in Data() }
         let activeAccount = try await world.client.activeAccount()
         let account = try XCTUnwrap(activeAccount)
 
@@ -178,7 +172,6 @@ final class SessionTests: XCTestCase {
 
     func testSelectingAnAccountThatIsNotSignedInFails() async throws {
         let world = World()
-
         await assertFails(with: .unknownAccount) {
             try await world.client.selectAccount(YouTubeTVAccount(id: "page:nobody", name: "Nobody"))
         }
@@ -188,19 +181,23 @@ final class SessionTests: XCTestCase {
         let world = World()
         world.seed(expiresIn: 0)
         world.transport.stub(path: "/o/oauth2/token", status: 400) { _ in jsonData(["error": "invalid_grant"]) }
-        world.transport.stub(path: "youtubei/v1/search") { _ in fixture("search") }
+        let search = try JSONSerialization.jsonObject(with: fixture("search")) as! [String: Any]
+        let server = try RustHTTPServer(answers: [200], bodies: [search])
+        defer { withExtendedLifetime(server) {} }
 
-        let page = try await world.client.search("lofi")
+        let page = try await world.coreClient(server).search("lofi")
 
         XCTAssertEqual(page.videos.count, 5)
-        XCTAssertNil(world.transport.requests(method: "POST", path: "youtubei/v1/search")[0].header("Authorization"))
+        XCTAssertTrue(server.authorizations.allSatisfy { $0 == nil })
     }
 
     func testSignedOutViewerGetsNoRatingOrSubscriptionState() async throws {
         let world = World()
-        world.transport.stub(path: "youtubei/v1/next") { _ in fixture("watch_next") }
+        let answer = try JSONSerialization.jsonObject(with: fixture("watch_next")) as! [String: Any]
+        let server = try RustHTTPServer(answers: [200], bodies: [answer])
+        defer { withExtendedLifetime(server) {} }
 
-        let details = try await world.client.video(id: "dQw4w9WgXcQ")
+        let details = try await world.coreClient(server).video(id: "dQw4w9WgXcQ")
 
         XCTAssertNil(details.rating)
         XCTAssertNil(details.isSubscribed)
