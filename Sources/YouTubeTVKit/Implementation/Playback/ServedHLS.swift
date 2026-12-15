@@ -10,10 +10,7 @@ final class ServedHLS {
         let playlist = try HLSPlaylistGenerator.master(for: playback)
         diagnostic?("loopback HLS created: \(playlist.media.count) playlists height=\(playlist.maxHeight)")
         let stateDiagnostic = diagnostic
-        let video = playback.formats.filter { $0.content == .videoOnly }
-        let audio = playback.formats.filter { $0.content == .audioOnly }
-        // The generator chooses the highest-bitrate MP4 audio; use that same stream in the proxy.
-        let selectedAudio = audio.filter { ($0.mimeType ?? "").hasPrefix("audio/mp4") }.max { ($0.bitrate ?? 0) < ($1.bitrate ?? 0) } ?? audio.first
+        let formats = playlist.formats
         let master = playlist.media["master.m3u8"] ?? ""
         let requestHeaders = playback.requestHeaders
         server = try LoopbackHTTPServer { path, headers in
@@ -27,10 +24,10 @@ final class ServedHLS {
             }
             if path.hasSuffix(".m3u8"), !path.hasPrefix("/stream/") {
                 let name = String(path.dropFirst())
-                guard let format = name == "audio.m3u8" ? selectedAudio : video.first(where: { "video-\($0.id).m3u8" == name }),
+                guard let format = formats[name],
                       let text = try? HLSPlaylistGenerator.mediaPlaylistText(
                         for: format, duration: playback.durationSeconds ?? 0,
-                        streamURL: URL(string: "/stream/\(name)", relativeTo: URL(string: "http://127.0.0.1")!)!
+                        streamURL: URL(string: "/stream/\(name)")!
                       ) else {
                     return LoopbackHTTPResponse(status: 404, headers: [:], body: Data())
                 }
@@ -40,8 +37,7 @@ final class ServedHLS {
                     body: Data(text.utf8)
                 )
             }
-            guard path.hasPrefix("/stream/"),
-                  let format = path.hasSuffix("audio.m3u8") ? selectedAudio : video.first(where: { path.hasSuffix("video-\($0.id).m3u8") }) else {
+            guard path.hasPrefix("/stream/"), let format = formats[String(path.dropFirst(8))] else {
                 return LoopbackHTTPResponse(status: 404, headers: [:], body: Data())
             }
             var request = URLRequest(url: format.url)

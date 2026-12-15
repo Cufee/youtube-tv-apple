@@ -10,9 +10,14 @@ enum HLSPlaylistGenerator {
         let maxFPS: Double
         /// Relative media playlist names and their contents, for the host's HLS resource loader.
         let media: [String: String]
+        /// The exact stream each media playlist and its segment route resolves to.
+        let formats: [String: YouTubeTVStreamFormat]
     }
 
-    static func master(for playback: YouTubeTVPlayback) throws -> Playlist {
+    static func master(
+        for playback: YouTubeTVPlayback,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) throws -> Playlist {
         guard !playback.isLive else { throw YouTubeTVError.streamsUnavailable }
         let videoFormats = playback.formats.filter { format in
             format.content == .videoOnly
@@ -34,34 +39,64 @@ enum HLSPlaylistGenerator {
                 && format.indexRange != nil
                 && format.contentLength != nil
         }
-        guard !videoFormats.isEmpty, let fallbackAudio = audioFormats.max(by: { ($0.bitrate ?? 0) < ($1.bitrate ?? 0) }) else {
+        guard !videoFormats.isEmpty, !audioFormats.isEmpty else {
             throw YouTubeTVError.streamsUnavailable
         }
-        let preferredLanguages = Locale.preferredLanguages.map { $0.lowercased() }
+        let languagePreferences = preferredLanguages.map { $0.lowercased() }
         func languageRank(_ format: YouTubeTVStreamFormat) -> Int {
-            guard let language = format.audioTrack?.languageCode?.lowercased() else { return preferredLanguages.count + 1 }
-            return preferredLanguages.firstIndex(where: { $0 == language || $0.hasPrefix(language + "-") || language.hasPrefix($0 + "-") })
-                ?? preferredLanguages.count
+            guard let language = format.audioTrack?.languageCode?.lowercased() else { return languagePreferences.count + 1 }
+            return languagePreferences.firstIndex(where: { $0 == language || $0.hasPrefix(language + "-") || language.hasPrefix($0 + "-") })
+                ?? languagePreferences.count
         }
-        let defaultAudio = audioFormats.min {
-            (languageRank($0), $0.audioTrack?.isOriginal == true ? 0 : 1, -($0.bitrate ?? 0))
-                < (languageRank($1), $1.audioTrack?.isOriginal == true ? 0 : 1, -($1.bitrate ?? 0))
-        } ?? fallbackAudio
+        let defaultAudioIndex = audioFormats.indices.min { lhs, rhs in
+            let left = audioFormats[lhs]
+            let right = audioFormats[rhs]
+            return (languageRank(left), left.audioTrack?.isOriginal == true ? 0 : 1, -(left.bitrate ?? 0))
+                < (languageRank(right), right.audioTrack?.isOriginal == true ? 0 : 1, -(right.bitrate ?? 0))
+        } ?? 0
+        let defaultAudio = audioFormats[defaultAudioIndex]
 
         let duration = playback.durationSeconds ?? 0
         var media: [String: String] = [:]
+        var formats: [String: YouTubeTVStreamFormat] = [:]
         var master = "#EXTM3U\n#EXT-X-VERSION:7\n"
-        for audio in audioFormats {
-            let name = "audio-\(audio.id).m3u8"
-            media[name] = try mediaPlaylistText(for: audio, duration: duration)
+        let baseTitles = audioFormats.map { audio in
             let language = audio.audioTrack?.languageCode ?? "und"
-            let title = (audio.audioTrack?.displayName ?? language).replacingOccurrences(of: "\"", with: "'")
-            let isDefault = audio.id == defaultAudio.id ? "YES" : "NO"
-            master += "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"\(title)\",LANGUAGE=\"\(language)\",DEFAULT=\(isDefault),AUTOSELECT=YES,URI=\"\(name)\"\n"
+            return (audio.audioTrack?.displayName ?? language).replacingOccurrences(of: "\"", with: "'")
+        }
+        let titleCounts = Dictionary(baseTitles.map { ($0, 1) }, uniquingKeysWith: +)
+        var reservedTitles = Set(baseTitles)
+        var titleOccurrences: [String: Int] = [:]
+        for (index, audio) in audioFormats.enumerated() {
+            // Itags identify encodings, not language tracks. The position distinguishes repeated
+            // languages as well as different languages that share an itag.
+            let name = "audio-\(audio.id)-\(index).m3u8"
+            media[name] = try mediaPlaylistText(for: audio, duration: duration)
+            formats[name] = audio
+            let language = audio.audioTrack?.languageCode ?? "und"
+            let baseTitle = baseTitles[index]
+            var title = baseTitle
+            if (titleCounts[baseTitle] ?? 0) > 1 {
+                var occurrence = titleOccurrences[baseTitle] ?? 1
+                // Reserve upstream names as well as generated ones: an upstream "English (1)"
+                // must not collide with the suffix assigned to a duplicate "English".
+                repeat {
+                    title = "\(baseTitle) (\(occurrence))"
+                    occurrence += 1
+                } while reservedTitles.contains(title)
+                titleOccurrences[baseTitle] = occurrence
+            }
+            reservedTitles.insert(title)
+            // RFC 8216 requires unique rendition names within a group. Duplicate renditions do
+            // not compete for automatic selection.
+            let isDefault = index == defaultAudioIndex ? "YES" : "NO"
+            let autoSelect = titleCounts[baseTitle] == 1 || index == defaultAudioIndex ? "YES" : "NO"
+            master += "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"\(title)\",LANGUAGE=\"\(language)\",DEFAULT=\(isDefault),AUTOSELECT=\(autoSelect),URI=\"\(name)\"\n"
         }
         for video in videoFormats {
             let name = "video-\(video.id).m3u8"
             media[name] = try mediaPlaylistText(for: video, duration: duration)
+            formats[name] = video
             let codecs = [video.codecs, defaultAudio.codecs].compactMap { $0 }.joined(separator: ",")
             let bandwidth = max(1, (video.bitrate ?? 0) + (defaultAudio.bitrate ?? 0))
             master += "\n#EXT-X-STREAM-INF:BANDWIDTH=\(bandwidth),"
@@ -70,7 +105,7 @@ enum HLSPlaylistGenerator {
         }
         let best = videoFormats.last
         return Playlist(url: URL(string: "yttv-hls://local/master.m3u8")!, maxHeight: best?.height ?? 0, maxFPS: best?.fps ?? 0,
-                        media: media.merging(["master.m3u8": master]) { _, new in new })
+                        media: media.merging(["master.m3u8": master]) { _, new in new }, formats: formats)
     }
 
     /// AVPlayer's HLS engine can open AAC in MP4 on every supported Apple platform. Other audio

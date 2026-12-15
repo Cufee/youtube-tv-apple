@@ -11,8 +11,7 @@ final class ServedHLSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @u
     let manifest: YouTubeTVHLSManifest
     private let playback: YouTubeTVPlayback
     private let transport: any HTTPTransport
-    private let video: [YouTubeTVStreamFormat]
-    private let audio: [YouTubeTVStreamFormat]
+    private let formats: [String: YouTubeTVStreamFormat]
 
     init(playback: YouTubeTVPlayback, transport: any HTTPTransport, diagnostic: (@Sendable (String) -> Void)? = nil) throws {
         let playlist = try HLSPlaylistGenerator.master(for: playback)
@@ -24,8 +23,7 @@ final class ServedHLSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @u
         diagnostic?("HLS master: \(master.replacingOccurrences(of: "\n", with: " ; "))")
         self.playback = playback
         self.transport = transport
-        video = playback.formats.filter { $0.content == .videoOnly }
-        audio = playback.formats.filter { $0.content == .audioOnly && ($0.mimeType ?? "").hasPrefix("audio/mp4") }
+        formats = playlist.formats
         super.init()
     }
 
@@ -111,8 +109,7 @@ final class ServedHLSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @u
     }
 
     private func format(name: String) -> YouTubeTVStreamFormat? {
-        if name.hasPrefix("audio-"), let track = audio.first(where: { name == "audio-\($0.id).m3u8" }) { return track }
-        return video.first { name == "video-\($0.id).m3u8" }
+        formats[name]
     }
 
     private func finish(_ request: AVAssetResourceLoadingRequest, data: Data, mimeType: String?) {
