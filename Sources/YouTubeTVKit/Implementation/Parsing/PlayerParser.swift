@@ -193,7 +193,7 @@ enum PlayerParser {
         let watchTracking = accountTurn.flatMap { turn in
             watchTracking(from: response, videoID: videoID)?.issued(inAccountTurn: turn)
         }
-        return YouTubeTVPlayback(
+        var playback = YouTubeTVPlayback(
             videoID: videoID,
             title: details["title"].string ?? response["microformat"]["playerMicroformatRenderer"]["title"].text,
             channelID: details["channelId"].string,
@@ -210,7 +210,6 @@ enum PlayerParser {
                     thumbnailURL: chapter.thumbnails.first { $0.sprite == nil }?.url
                 )
             } ?? [],
-            metadata: metadata,
             storyboardSpec: response["storyboards"]["playerStoryboardSpecRenderer"]["spec"].string,
             // The stream server expects the same client that asked for the stream.
             requestHeaders: ["User-Agent": userAgent],
@@ -219,6 +218,8 @@ enum PlayerParser {
             // YouTube names the account's watch only in an answer it gave the account.
             authorizedAccountID: watchTracking == nil ? nil : authorizedAccountID
         )
+        playback.metadata = metadata
+        return playback
     }
 
     /// Works out why YouTube will not play a video from the status and the reason it gives.

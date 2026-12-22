@@ -305,8 +305,8 @@ final class ParsingTests: XCTestCase {
     }
 
     /// A tile of a video the account has partly watched, as the home feed shows it.
-    func testReadsWatchProgressAndBadgesFromATile() throws {
-        let entry = JSON(data: #"""
+    func testReadsWatchProgressAndBadgesFromATile() async throws {
+        let data = #"""
         {"tileRenderer": {"contentType": "TILE_CONTENT_TYPE_VIDEO", "contentId": "watched1",
           "header": {"tileHeaderRenderer": {"thumbnail": {"thumbnails": [{"url": "https://i.ytimg.com/vi/watched1/hq.jpg"}]},
             "thumbnailOverlays": [
@@ -317,9 +317,14 @@ final class ParsingTests: XCTestCase {
             {"lineRenderer": {"items": [{"lineItemRenderer": {"badge": {"metadataBadgeRenderer": {"label": "New"}}}},
                                          {"lineItemRenderer": {"text": {"simpleText": "10K views"}}}]}}]}},
           "onSelectCommand": {"watchEndpoint": {"videoId": "watched1", "startTimeSeconds": 302}}}}
-        """#.data(using: .utf8)!)
+        """#.data(using: .utf8)!
 
-        let video = try XCTUnwrap(ItemParser.item(in: entry)?.video)
+        let video = try XCTUnwrap(ItemParser.item(in: JSON(data: data))?.video)
+        let cards = try await World().client.parseCards(json: data)
+        let card = try XCTUnwrap(cards.first)
+        XCTAssertEqual(card.resumePercent, 42)
+        XCTAssertEqual(card.badgeLabels, ["New"])
+        XCTAssertEqual(card.durationSeconds, 720)
 
         XCTAssertEqual(video.watchPercent, 42)
         XCTAssertEqual(video.resumePositionSeconds, 302)

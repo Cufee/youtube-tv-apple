@@ -1108,7 +1108,7 @@ extension YouTubeTVError: LocalizedError {
 private extension YouTubeTVPlayback {
     /// The same playback with another manifest, as when a local one is made from its streams.
     func replacingHLSManifest(_ manifest: YouTubeTVHLSManifest) -> YouTubeTVPlayback {
-        YouTubeTVPlayback(
+        var playback = YouTubeTVPlayback(
             videoID: videoID,
             title: title,
             channelID: channelID,
@@ -1120,12 +1120,13 @@ private extension YouTubeTVPlayback {
             formats: formats,
             captions: captions,
             chapters: chapters,
-            metadata: metadata,
             storyboardSpec: storyboardSpec,
             requestHeaders: requestHeaders,
             expiresAt: expiresAt,
             watchTracking: watchTracking,
             authorizedAccountID: authorizedAccountID
         )
+        playback.metadata = metadata
+        return playback
     }
 }

@@ -118,9 +118,15 @@ final class MetadataTests: XCTestCase {
             ["tileRenderer": ["contentId": channelID, "contentType": "TILE_CONTENT_TYPE_CHANNEL"]],
             ["tileRenderer": ["contentId": "PLexample", "contentType": "TILE_CONTENT_TYPE_PLAYLIST"]],
             ["adSlotRenderer": ["inFeedAdLayoutRenderer": ["tileRenderer": ["contentId": "advertisement123"]]]],
+            ["shelfRenderer": ["title": ["simpleText": "Related"], "content": [
+                "videoRenderer": ["videoId": "abcdefghij2", "isPlayable": false],
+            ]]],
         ]]))
-        XCTAssertEqual(cards.map(\.id), [videoID])
+        XCTAssertEqual(cards.map(\.id), [videoID, "abcdefghij2"])
         XCTAssertEqual(cards.first?.contentKind.kind, "unknown")
         XCTAssertNil(cards.first?.durationSeconds)
+        XCTAssertNil(cards.first?.isPlayable)
+        XCTAssertEqual(cards.last?.shelf?.title, "Related")
+        XCTAssertEqual(cards.last?.isPlayable, false)
     }
 }

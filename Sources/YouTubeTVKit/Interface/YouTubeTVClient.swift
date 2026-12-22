@@ -548,7 +548,9 @@ public struct YouTubeTVContinuation: Hashable, Sendable {
     /// Creates a continuation for a caller that has the request and opaque token supplied by
     /// YouTube. This is useful for custom transports and deterministic host tests.
     public static func continuation(command: String = "browse", token: String) -> YouTubeTVContinuation {
-        YouTubeTVContinuation(request: ContinuationRequest(command: InnerTubeCommand(rawValue: command) ?? .browse, token: token))
+        let operation = InnerTubeCommand(rawValue: command) ?? .browse
+        let catalog: InnerTubeCommand = operation == .video || operation == .channel ? .browse : operation
+        return YouTubeTVContinuation(request: ContinuationRequest(command: catalog, token: token))
     }
 }
 
@@ -662,7 +664,7 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
     public let captions: [YouTubeTVCaptionTrack]
     public let chapters: [YouTubeTVChapter]
     /// The core's typed view of this player answer. No watch page is fetched.
-    public let metadata: YouTubeTVVideoMetadata?
+    public internal(set) var metadata: YouTubeTVVideoMetadata?
     /// YouTube's storyboard spec for the video: where its sprite sheets of small preview frames
     /// are and how they are laid out. Nil when YouTube offers none, such as for live streams.
     public let storyboardSpec: String?
@@ -691,7 +693,6 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
         formats: [YouTubeTVStreamFormat],
         captions: [YouTubeTVCaptionTrack] = [],
         chapters: [YouTubeTVChapter] = [],
-        metadata: YouTubeTVVideoMetadata? = nil,
         storyboardSpec: String? = nil,
         requestHeaders: [String: String] = [:],
         expiresAt: Date,
@@ -709,7 +710,6 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
         self.formats = formats
         self.captions = captions
         self.chapters = chapters
-        self.metadata = metadata
         self.storyboardSpec = storyboardSpec
         self.requestHeaders = requestHeaders
         self.expiresAt = expiresAt
