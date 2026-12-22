@@ -72,6 +72,10 @@ final class RustCoreTests: XCTestCase {
         let visitor = ["responseContext": ["visitorData": "anonymous-visitor"]]
         var splitPlayer = player
         splitPlayer["playabilityStatus"] = ["status": "OK"]
+        splitPlayer["videoDetails"] = [
+            "videoId": "v1", "lengthSeconds": "600", "shortDescription": "0:00 Start\n0:20 Middle\n0:40 End",
+        ]
+        splitPlayer["microformat"] = ["playerMicroformatRenderer": ["publishDate": "2024-01-01T00:00:00Z"]]
         let server = try RustHTTPServer(answers: [200, 200], bodies: [visitor, splitPlayer])
         defer { withExtendedLifetime(server) {} }
         var environment = world.coreEnvironment(server)
@@ -84,6 +88,10 @@ final class RustCoreTests: XCTestCase {
         XCTAssertEqual(playback.hlsManifest?.maxHeight, 1080)
         XCTAssertNotNil(playback.playableAsset)
         XCTAssertNil(playback.authorizedAccountID)
+        XCTAssertEqual(playback.metadata?.publishedAt?.timeIntervalSince1970, 1_704_067_200)
+        XCTAssertEqual(playback.metadata?.formats.map(\.itag), ["137", "140"])
+        XCTAssertEqual(playback.chapters.map(\.endSeconds), [20, 40, 600])
+        XCTAssertEqual(server.paths.count, 2)
     }
 
     func testA401WatchReportIsRenewedAndRetriedInControl() async throws {

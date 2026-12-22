@@ -18,7 +18,9 @@ It contains no consumer UI or application policy. Portable protocol code lives i
 
 ## Installation
 
-Add the package and import `YouTubeTVKit`:
+Add `https://github.com/Cufee/youtube-tv-apple.git` in Xcode and link the `YouTubeTVKit` product.
+For SwiftPM, add `.package(url: "https://github.com/Cufee/youtube-tv-apple.git", from: "0.4.0")`
+and `.product(name: "YouTubeTVKit", package: "youtube-tv-apple")` to your target's dependencies.
 
 ```swift
 import YouTubeTVKit
@@ -30,6 +32,32 @@ let asset = try playback.makeAVAsset()
 
 Keep `playback` alive for as long as its generated asset is in use. The playback value retains the
 resource loader, so no global registry is required.
+
+## Metadata and cards
+
+The same client works signed in and signed out. Use an 11-character video ID or a channel ID
+starting with `UC` followed by 22 characters. A video refusal is a record with an `availability`
+status and optional reason. Transport failures and invalid inputs throw.
+
+```swift
+let video = try await client.videoMetadata(id: videoID)
+let header = try await client.channelMetadata(id: channelID)
+let uploads = try await client.channel(id: channelID).uploadCards
+let details = try await client.video(id: videoID) // rating, subscription and related page
+let related = details.relatedCards
+```
+
+`videoMetadata(id:)` can fill missing fields from the watch page. Pass `parts: [.player]` for
+the player response alone, or select `[.details]` or `[.chapters, .storyboard]`. During playback,
+`playback.metadata` reads the same player answer locally. Use `metadata?.storyboard` for expanded
+sheets and `metadata?.chapters` for sprite crops. A missing duration does not remove chapters.
+`publishedDate` preserves a date without inventing a time. Use `contentKind.kind` and `.source`
+as supplied, including `unknown` when no signal exists.
+
+Header metadata includes `thumbnails` (avatars), `banner`, `handle` and `subscriberLabel` when
+available. Listings come from the separate browse and next calls above. Their card arrays cover
+the current response. Keep using `page` and `related` for sections and pagination. To parse raw
+browse, search or next JSON locally, use `try await client.parseCards(json: data)` with `Data`.
 
 ## Optional preloading
 

@@ -149,6 +149,7 @@ enum PlayerParser {
     static func playback(
         from response: JSON,
         now: Date,
+        metadata: YouTubeTVVideoMetadata? = nil,
         userAgent: String = HTTP.tvUserAgent,
         authorizedAccountID: String? = nil,
         accountTurn: Int? = nil,
@@ -203,7 +204,14 @@ enum PlayerParser {
             hlsManifest: hlsManifest,
             formats: formats,
             captions: Self.captions(in: response["captions"]["playerCaptionsTracklistRenderer"]["captionTracks"]),
-            chapters: [],
+            chapters: metadata?.chapters.map { chapter in
+                YouTubeTVChapter(
+                    title: chapter.title, startSeconds: chapter.startSeconds, endSeconds: chapter.endSeconds,
+                    thumbnailURL: chapter.thumbnails.first { $0.sprite == nil }?.url
+                )
+            } ?? [],
+            metadata: metadata,
+            storyboardSpec: response["storyboards"]["playerStoryboardSpecRenderer"]["spec"].string,
             // The stream server expects the same client that asked for the stream.
             requestHeaders: ["User-Agent": userAgent],
             expiresAt: now.addingTimeInterval(streaming["expiresInSeconds"].double ?? 21_540),

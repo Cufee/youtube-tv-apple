@@ -1,0 +1,126 @@
+import XCTest
+@testable import YouTubeTVKit
+
+final class MetadataTests: XCTestCase {
+    private let channelID = "UCabcdefghijklmnopqrstuv"
+    private let videoID = "abcdefghijk"
+    private let visitor = ["responseContext": ["visitorData": "test-visitor"]]
+
+    func testSignedInVideoKeepsChaptersWithoutDurationAndSkipsWatchPage() async throws {
+        let world = World()
+        world.seed()
+        let player: [String: Any] = [
+            "playabilityStatus": ["status": "OK"],
+            "videoDetails": [
+                "videoId": videoID, "title": "An example", "author": "Example", "channelId": channelID,
+                "shortDescription": "0:00 Start\n0:20 Middle\n0:40 End",
+            ],
+            "microformat": ["playerMicroformatRenderer": ["publishDate": "2026-02-03"]],
+            "storyboards": ["playerStoryboardSpecRenderer": [
+                "spec": "https://i.ytimg.com/sb/example/$N.jpg|160#90#12#2#3#5000#M$M#test",
+            ]],
+            "streamingData": ["hlsManifestUrl": World.manifestURL],
+        ]
+        let server = try RustHTTPServer(answers: [200], bodies: [player])
+        defer { withExtendedLifetime(server) {} }
+        let client: any YouTubeTVClient = world.coreClient(server)
+        let video = try await client.videoMetadata(id: videoID, parts: [.player])
+
+        XCTAssertEqual(server.paths, ["/youtubei/v1/player?prettyPrint=false"])
+        XCTAssertTrue(video.authenticated)
+        XCTAssertEqual(video.sources, ["player"])
+        XCTAssertEqual(video.title, "An example")
+        XCTAssertEqual(video.channelID, channelID)
+        XCTAssertEqual(video.channelTitle, "Example")
+        XCTAssertEqual(video.publishedDate, "2026-02-03")
+        XCTAssertNil(video.publishedAt)
+        XCTAssertNil(video.durationSeconds)
+        XCTAssertEqual(video.chapters.map(\.endSeconds), [20, 40, 40])
+        XCTAssertEqual(video.storyboard?.sheets.count, 2)
+        XCTAssertEqual(video.chapters.last?.thumbnails.first?.sprite?.y, 90)
+    }
+
+    func testAnonymousRefusalIsMetadataAndChannelHasHeader() async throws {
+        let world = World()
+        let refusal = ["playabilityStatus": ["status": "UNPLAYABLE", "reason": "Unavailable"]]
+        let header: [String: Any] = [
+            "title": "Example",
+            "subtitle": ["runs": [["text": "@example"], ["text": "1K subscribers"]]],
+            "avatar": ["thumbnails": [["url": "https://example.invalid/avatar", "width": 80, "height": 80]]],
+            "backgroundImage": ["sources": [["url": "https://example.invalid/banner", "width": 640, "height": 160]]],
+            "selectableDescription": ["selectableTextRenderer": ["compactDescription": "About"]],
+        ]
+        let server = try RustHTTPServer(answers: [200, 200, 200], bodies: [
+            visitor, refusal, ["header": ["channelHeaderRenderer": header]],
+        ])
+        defer { withExtendedLifetime(server) {} }
+        let client: any YouTubeTVClient = world.coreClient(server)
+        let video = try await client.videoMetadata(id: videoID)
+        XCTAssertEqual(video.id, videoID)
+        XCTAssertFalse(video.authenticated)
+        XCTAssertEqual(video.availability.status, "UNPLAYABLE")
+        XCTAssertEqual(video.availability.reason, "Unavailable")
+        XCTAssertEqual(video.contentKind.kind, "unknown")
+        XCTAssertNil(video.contentKind.source)
+        let channel = try await client.channelMetadata(id: channelID)
+        XCTAssertEqual(channel.id, channelID)
+        XCTAssertEqual(channel.title, "Example")
+        XCTAssertEqual(channel.description, "About")
+        XCTAssertEqual(channel.handle, "@example")
+        XCTAssertEqual(channel.subscriberLabel, "1K subscribers")
+        XCTAssertEqual(channel.thumbnails.first?.url.lastPathComponent, "avatar")
+        XCTAssertEqual(channel.banner?.url.lastPathComponent, "banner")
+        XCTAssertTrue(server.authorizations.allSatisfy { $0 == nil })
+    }
+
+    func testSignedInChannelRetainsTVBannerAndDescription() async throws {
+        let world = World()
+        world.seed()
+        let response = fixtureJSON("channel")
+        let server = try RustHTTPServer(answers: [200], bodies: [try XCTUnwrap(response.rawValue as? [String: Any])])
+        defer { withExtendedLifetime(server) {} }
+        let channel = try await world.coreClient(server).channelMetadata(id: channelID)
+        let page = ChannelParser.channelPage(from: response, channelID: channelID, command: .browse)
+        XCTAssertTrue(server.authorizations.first.flatMap { $0 } != nil)
+        XCTAssertEqual(channel.handle, page.channel.handle)
+        XCTAssertEqual(channel.subscriberLabel, page.channel.subscriberCountLabel)
+        XCTAssertEqual(channel.banner?.url, try XCTUnwrap(page.bannerURL))
+        XCTAssertEqual(channel.description, page.description)
+    }
+
+    func testCardsShareCatalogResponsesAndKeepRatings() async throws {
+        let world = World()
+        world.seed()
+        let bodies = try ["channel", "watch_next"].map {
+            try XCTUnwrap(fixtureJSON($0).rawValue as? [String: Any])
+        }
+        let server = try RustHTTPServer(answers: [200, 200], bodies: bodies)
+        defer { withExtendedLifetime(server) {} }
+        let client = world.coreClient(server)
+        let uploads = try await client.channel(id: channelID)
+        let details = try await client.video(id: videoID)
+        XCTAssertEqual(uploads.uploadCards.map(\.id), uploads.page.videos.map(\.id))
+        XCTAssertEqual(uploads.uploadCards.count, 4)
+        XCTAssertEqual(details.rating, YouTubeTVRating.none)
+        XCTAssertEqual(details.relatedCards.map(\.id), details.related.videos.map(\.id))
+        XCTAssertEqual(details.relatedCards.count, 3)
+        let cards = try await client.parseCards(json: fixture("search"))
+        XCTAssertEqual(cards.count, 5)
+        let short = try XCTUnwrap(cards.first { $0.contentType == "LOCKUP_CONTENT_TYPE_SHORT" })
+        XCTAssertEqual(short.contentKind.kind, "short")
+        XCTAssertEqual(short.contentKind.source, "content_type")
+        XCTAssertEqual(server.paths.count, 2)
+    }
+
+    func testCardsKeepUnknownVideosButSkipAdsAndNonVideoTiles() async throws {
+        let cards = try await World().client.parseCards(json: jsonData(["contents": [
+            ["tileRenderer": ["onSelectCommand": ["watchEndpoint": ["videoId": videoID]]]],
+            ["tileRenderer": ["contentId": channelID, "contentType": "TILE_CONTENT_TYPE_CHANNEL"]],
+            ["tileRenderer": ["contentId": "PLexample", "contentType": "TILE_CONTENT_TYPE_PLAYLIST"]],
+            ["adSlotRenderer": ["inFeedAdLayoutRenderer": ["tileRenderer": ["contentId": "advertisement123"]]]],
+        ]]))
+        XCTAssertEqual(cards.map(\.id), [videoID])
+        XCTAssertEqual(cards.first?.contentKind.kind, "unknown")
+        XCTAssertNil(cards.first?.durationSeconds)
+    }
+}

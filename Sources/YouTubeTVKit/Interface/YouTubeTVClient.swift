@@ -119,6 +119,12 @@ public protocol YouTubeTVClient: Sendable {
     /// A video's details, the active account's rating and subscription state, and related videos.
     func video(id: YouTubeTVVideo.ID) async throws -> YouTubeTVVideoDetails
 
+    /// Public or personalized metadata. A refusal is a record with an availability status.
+    func videoMetadata(id: YouTubeTVVideo.ID, parts: [YouTubeTVVideoPart]) async throws -> YouTubeTVVideoMetadata
+
+    /// Public or personalized channel header, with a channel page fallback.
+    func channelMetadata(id: YouTubeTVChannel.ID) async throws -> YouTubeTVChannelMetadata
+
     /// Loads the page that follows a `continuation`.
     func loadMore(_ continuation: YouTubeTVContinuation) async throws -> YouTubeTVPage
 
@@ -552,6 +558,8 @@ public struct YouTubeTVChannelPage: Hashable, Sendable {
     public let description: String?
     public let bannerURL: URL?
     public let page: YouTubeTVPage
+    /// Video cards in the channel's Videos browse response, in core order.
+    public internal(set) var uploadCards: [YouTubeTVCard] = []
 
     public init(channel: YouTubeTVChannel, description: String? = nil, bannerURL: URL? = nil, page: YouTubeTVPage) {
         self.channel = channel
@@ -575,6 +583,8 @@ public struct YouTubeTVVideoDetails: Hashable, Sendable {
     public let isSubscribed: Bool?
     /// Videos related to the video.
     public let related: YouTubeTVPage
+    /// Video cards from the same next response, without another request.
+    public internal(set) var relatedCards: [YouTubeTVCard] = []
 
     public init(
         videoID: String,
@@ -651,6 +661,8 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
     /// Caption tracks in WebVTT format.
     public let captions: [YouTubeTVCaptionTrack]
     public let chapters: [YouTubeTVChapter]
+    /// The core's typed view of this player answer. No watch page is fetched.
+    public let metadata: YouTubeTVVideoMetadata?
     /// YouTube's storyboard spec for the video: where its sprite sheets of small preview frames
     /// are and how they are laid out. Nil when YouTube offers none, such as for live streams.
     public let storyboardSpec: String?
@@ -679,6 +691,7 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
         formats: [YouTubeTVStreamFormat],
         captions: [YouTubeTVCaptionTrack] = [],
         chapters: [YouTubeTVChapter] = [],
+        metadata: YouTubeTVVideoMetadata? = nil,
         storyboardSpec: String? = nil,
         requestHeaders: [String: String] = [:],
         expiresAt: Date,
@@ -696,6 +709,7 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
         self.formats = formats
         self.captions = captions
         self.chapters = chapters
+        self.metadata = metadata
         self.storyboardSpec = storyboardSpec
         self.requestHeaders = requestHeaders
         self.expiresAt = expiresAt
@@ -708,6 +722,7 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
             && lhs.description == rhs.description && lhs.isLive == rhs.isLive
             && lhs.hlsManifest == rhs.hlsManifest && lhs.formats == rhs.formats
             && lhs.captions == rhs.captions && lhs.chapters == rhs.chapters
+            && lhs.metadata == rhs.metadata
             && lhs.storyboardSpec == rhs.storyboardSpec && lhs.requestHeaders == rhs.requestHeaders
             && lhs.expiresAt == rhs.expiresAt
             && lhs.watchTracking == rhs.watchTracking && lhs.authorizedAccountID == rhs.authorizedAccountID

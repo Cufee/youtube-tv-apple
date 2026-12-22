@@ -313,7 +313,19 @@ actor TVClientCore: YouTubeTVClient {
             .browse,
             body: ["browseId": id, "params": TVClient.channelVideosParams]
         )
-        return ChannelParser.channelPage(from: json, channelID: id, command: .browse)
+        var channel = ChannelParser.channelPage(from: json, channelID: id, command: .browse)
+        channel.uploadCards = (try? await RustCore.cards(json.parserRequest("parse_cards"))) ?? []
+        return channel
+    }
+
+    func videoMetadata(id: String, parts: [YouTubeTVVideoPart]) async throws -> YouTubeTVVideoMetadata {
+        let json = try await personalCall(.video, body: ["video_id": id, "parts": parts.map(\.rawValue)])
+        return try json.decodeMetadata()
+    }
+
+    func channelMetadata(id: String) async throws -> YouTubeTVChannelMetadata {
+        let json = try await personalCall(.channel, body: ["channel_id": id])
+        return try json.decodeMetadata()
     }
 
     func search(_ text: String) async throws -> YouTubeTVPage {
@@ -328,9 +340,10 @@ actor TVClientCore: YouTubeTVClient {
         let session = try? await signedInSession()
         let body: [String: Any] = ["videoId": id, "contentCheckOk": true, "racyCheckOk": true]
         let json = try await rustCallRefreshing(.next, body: body, session: session, expectedAccountID: expectedAccountID)
-        guard let details = WatchNextParser.details(from: json, command: .next, isSignedIn: session != nil) else {
+        guard var details = WatchNextParser.details(from: json, command: .next, isSignedIn: session != nil) else {
             throw YouTubeTVError.invalidResponse
         }
+        details.relatedCards = (try? await RustCore.cards(json.parserRequest("parse_cards"))) ?? []
         return details
     }
 
@@ -365,13 +378,14 @@ actor TVClientCore: YouTubeTVClient {
         body: [String: Any],
         session: StoredSession?
     ) async throws -> JSON {
-        var request: [String: Any] = [
-            "type": command.rawValue,
-            "body": body,
-            "visitor_data": visitorData ?? "",
-            "client_version": clientVersion,
-            "user_agent": HTTP.tvUserAgent,
-        ]
+        var request: [String: Any]
+        if command == .video || command == .channel {
+            request = body
+        } else {
+            request = ["body": body, "client_version": clientVersion, "user_agent": HTTP.tvUserAgent]
+        }
+        request["type"] = command.rawValue
+        request["visitor_data"] = visitorData ?? ""
         if let rustAuthBaseURL {
             request["config"] = ["auth_base_url": rustAuthBaseURL, "site_base_url": rustAuthBaseURL]
         }
@@ -640,9 +654,12 @@ actor TVClientCore: YouTubeTVClient {
             }
             let solvedSignatures = try await signatureSolutions(in: json, playerScript: playerScript ?? "")
             let authenticated = json["authenticated"].bool == true
+            // An unavailable optional enrichment must not prevent otherwise valid playback.
+            let metadata = try? await RustCore.playbackMetadata(json.parserRequest("parse_player", videoID: videoID))
             let playback = try PlayerParser.playback(
                 from: json,
                 now: clock.now(),
+                metadata: metadata,
                 userAgent: json["request_headers"]["User-Agent"].string ?? TVClient.olderClient.userAgent,
                 authorizedAccountID: authenticated ? accountID : nil,
                 accountTurn: authenticated ? turn : nil,
@@ -1103,6 +1120,7 @@ private extension YouTubeTVPlayback {
             formats: formats,
             captions: captions,
             chapters: chapters,
+            metadata: metadata,
             storyboardSpec: storyboardSpec,
             requestHeaders: requestHeaders,
             expiresAt: expiresAt,
