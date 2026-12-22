@@ -499,38 +499,54 @@ actor TVClientCore: YouTubeTVClient {
     }
 
     func playback(videoID: String) async throws -> YouTubeTVPlayback {
+        try await playback(videoID: videoID, onFailure: { _ in })
+    }
+
+    func playback(
+        videoID: String, onFailure: @Sendable (YouTubeTVPlaybackFailure) -> Void
+    ) async throws -> YouTubeTVPlayback {
         if let cached = playbackCache[videoID], cached.turn == accountTurn,
            cached.at <= clock.now(), cached.playback.expiresAt.timeIntervalSince(clock.now()) > 120,
            clock.now().timeIntervalSince(cached.at) < 600 {
             return cached.playback
         }
-        return try await playbackTask(videoID: videoID).value
+        do {
+            return try await playbackTask(videoID: videoID).value
+        } catch let failure as ResolutionFailure {
+            if !Task.isCancelled { onFailure(failure.report) }
+            throw failure.original
+        }
     }
 
     private func resolvePlayback(videoID: String, turn: Int) async throws -> YouTubeTVPlayback {
-        guard accountTurn == turn else { throw YouTubeTVError.notSignedIn }
-        let accountID = store.loadActiveAccountID()
-        let session = try? await signedInSession()
+        var report = YouTubeTVPlaybackFailure()
         do {
+            guard accountTurn == turn else { throw YouTubeTVError.notSignedIn }
+            let accountID = store.loadActiveAccountID()
+            let session = try? await signedInSession()
             let playback = try await rustPlayback(
                 videoID: videoID,
                 session: session,
                 accountID: session == nil ? nil : accountID,
-                turn: turn
+                turn: turn,
+                report: &report
             )
             note("core", playback)
             guard accountTurn == turn else { throw YouTubeTVError.notSignedIn }
-            guard try await isServed(playback) else {
+            guard try await isServed(playback, report: &report) else {
                 throw YouTubeTVError.streamsUnavailable
             }
+            report.stage = .resolution
             guard accountTurn == turn else { throw YouTubeTVError.notSignedIn }
             if playback.authorizedAccountID != nil, let tracking = playback.watchTracking {
                 remember(tracking, videoID: videoID)
             }
             return playback
         } catch {
-            noteFailure("core", error)
-            throw error
+            if error is CancellationError { throw error }
+            let failure = report.classifying(error)
+            diagnostic?("playback source failed: core \(failure.stage.rawValue) \(failure.category.rawValue)")
+            throw ResolutionFailure(original: error, report: failure)
         }
     }
 
@@ -539,50 +555,33 @@ actor TVClientCore: YouTubeTVClient {
         diagnostic?("playback source: \(source) hls=\(playback.hlsManifest != nil) height=\(height) formats=\(playback.formats.count)")
     }
 
-    private func noteFailure(_ source: String, _ error: Error) {
-        let description: String
-        if case YouTubeTVError.requestFailed(let status, let message) = error {
-            description = "HTTP \(status.map(String.init) ?? "none") \(Self.sanitized(message))"
-        } else if case YouTubeTVError.playbackSolverFailed(let message) = error {
-            description = Self.sanitized(message)
-        } else {
-            description = String(describing: error)
-        }
-        diagnostic?("playback source failed: \(source) \(description)")
-    }
-
-    private static func sanitized(_ message: String) -> String {
-        // Errors can quote a signed URL. Keep the server's explanation, not its credentials.
-        message.replacingOccurrences(of: #"https?://\S+"#, with: "[URL]", options: .regularExpression)
-            .prefix(500).description
-    }
-
     /// Asks the stream server for the first bytes of the address a player would open. YouTube
     /// sometimes issues addresses it then refuses, and a player cannot do anything with those.
-    private func isServed(_ playback: YouTubeTVPlayback) async throws -> Bool {
+    private func isServed(_ playback: YouTubeTVPlayback, report: inout YouTubeTVPlaybackFailure) async throws -> Bool {
+        let address: URL?
         if playback.hlsManifest?.url.scheme == "yttv-hls" {
-            guard let address = playback.formats.first(where: {
+            address = playback.formats.first(where: {
                 $0.content == .videoOnly && ($0.mimeType ?? "").hasPrefix("video/mp4")
-            })?.url else { return false }
-            return try await isServed(address, headers: playback.requestHeaders)
+            })?.url
+        } else {
+            address = playback.hlsManifest?.url
+                ?? playback.formats.last(where: { $0.content == .progressive })?.url
         }
-        let address = playback.hlsManifest?.url
-            ?? playback.formats.last(where: { $0.content == .progressive })?.url
         guard let address else { return false }
-        return try await isServed(address, headers: playback.requestHeaders)
-    }
-
-    private func isServed(_ address: URL, headers: [String: String]) async throws -> Bool {
+        report.stage = .mediaProbe
         if address.isFileURL {
             return FileManager.default.fileExists(atPath: address.path)
         }
         var request = URLRequest(url: address)
         request.httpMethod = "GET"
         request.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
-        for (name, value) in headers {
+        for (name, value) in playback.requestHeaders {
             request.setValue(value, forHTTPHeaderField: name)
         }
-        return (200..<300).contains(try await send(request).statusCode)
+        let status = try await send(request).statusCode
+        if (200..<300).contains(status) { return true }
+        report.httpStatus = status
+        return false
     }
 
     private func remember(_ tracking: YouTubeTVWatchTracking, videoID: String) {
@@ -610,9 +609,11 @@ actor TVClientCore: YouTubeTVClient {
         session: StoredSession?,
         accountID: String?,
         turn: Int,
+        report: inout YouTubeTVPlaybackFailure,
         retriesWithFreshTimestamp: Bool = true,
         retriesWithRenewedSession: Bool = true
     ) async throws -> YouTubeTVPlayback {
+        report = YouTubeTVPlaybackFailure()
         var playerScript: String?
         var request: [String: Any] = [
             "type": "player",
@@ -629,17 +630,19 @@ actor TVClientCore: YouTubeTVClient {
             request["config"] = ["auth_base_url": rustAuthBaseURL]
         }
         do {
-            let json = try RustCore.object(from: try await RustCore.player(try JSONSerialization.data(withJSONObject: request)))
+            report.stage = .player
+            let data = try await RustCore.player(try JSONSerialization.data(withJSONObject: request))
+            let json = try RustCore.object(from: data) { code, status in
+                report.coreCode = code
+                report.httpStatus = status
+            }
+            report.observe(json)
             if let visitor = json["responseContext"]["visitorData"].string, !visitor.isEmpty {
                 visitorData = visitor
             }
-            let formats = (json["streamingData"]["formats"].array + json["streamingData"]["adaptiveFormats"].array)
-            let directCount = formats.filter { $0["url"].string != nil }.count
-            let cipherCount = formats.filter { $0["signatureCipher"].string != nil }.count
-            diagnostic?("player URLs: direct=\(directCount) ciphered=\(cipherCount)")
-            let heights = formats.compactMap { $0["height"].int }
-            let codecs = Set(formats.filter { ($0["height"].int ?? 0) >= 2160 }.compactMap { $0["mimeType"].string })
-            diagnostic?("core formats: max=\(heights.max() ?? 0) 4k=\(codecs.sorted().joined(separator: " | "))")
+            if let direct = report.directCount, let ciphered = report.cipherOnlyCount {
+                diagnostic?("player URLs: direct=\(direct) ciphered=\(ciphered)")
+            }
 
             let challenges = PlayerParser.nParameters(in: json)
             if playerScript == nil, !challenges.isEmpty || !PlayerParser.signatureChallenges(in: json).isEmpty {
@@ -666,6 +669,7 @@ actor TVClientCore: YouTubeTVClient {
                 solvedSignatures: solvedSignatures,
                 transformURL: { PlayerParser.replacingNParameter(in: $0, with: solved) }
             )
+            report.resolvedCount = playback.formats.count
             // Build the generated manifest and its opaque transport atomically. A custom-scheme
             // URL must never escape without the resource loader that can open it. Progressive
             // media remains available when separate streams cannot be made into HLS.
@@ -693,6 +697,7 @@ actor TVClientCore: YouTubeTVClient {
                 session: session,
                 accountID: accountID,
                 turn: turn,
+                report: &report,
                 retriesWithFreshTimestamp: false,
                 retriesWithRenewedSession: retriesWithRenewedSession
             )
@@ -700,14 +705,19 @@ actor TVClientCore: YouTubeTVClient {
             guard session != nil, let accountID, store.loadActiveAccountID() == accountID else {
                 throw YouTubeTVError.notSignedIn
             }
+            report = YouTubeTVPlaybackFailure()
             return try await rustPlayback(
                 videoID: videoID,
                 session: renewSession(accountID: accountID),
                 accountID: accountID,
                 turn: turn,
+                report: &report,
                 retriesWithFreshTimestamp: retriesWithFreshTimestamp,
                 retriesWithRenewedSession: false
             )
+        } catch YouTubeTVError.streamsUnavailable {
+            if report.playability == .ok, report.resolvedCount == nil { report.resolvedCount = 0 }
+            throw YouTubeTVError.streamsUnavailable
         }
     }
 

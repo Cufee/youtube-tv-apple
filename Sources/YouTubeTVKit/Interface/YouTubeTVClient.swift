@@ -140,6 +140,12 @@ public protocol YouTubeTVClient: Sendable {
     /// manifest is preferred, and the returned media is checked to be served before it is returned.
     func playback(videoID: YouTubeTVVideo.ID) async throws -> YouTubeTVPlayback
 
+    /// Reports the terminal failure to this caller before rethrowing the original error.
+    /// Shared resolutions report once per failed caller. Cancellations are not failures.
+    func playback(
+        videoID: YouTubeTVVideo.ID, onFailure: @Sendable (YouTubeTVPlaybackFailure) -> Void
+    ) async throws -> YouTubeTVPlayback
+
     /// Starts resolving a video without changing the active account or beginning playback. A
     /// later `playback(videoID:)` shares the same in-flight work and its completed result. This
     /// is an optional latency hint and returns after scheduling, not after the network finishes.

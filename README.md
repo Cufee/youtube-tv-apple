@@ -59,6 +59,22 @@ available. Listings come from the separate browse and next calls above. Their ca
 the current response. Keep using `page` and `related` for sections and pagination. To parse raw
 browse, search or next JSON locally, use `try await client.parseCards(json: data)` with `Data`.
 
+## Playback failures
+
+```swift
+let playback = try await client.playback(videoID: videoID) { failure in
+    print(failure.stage.rawValue, failure.category.rawValue, failure.httpStatus as Any)
+}
+```
+
+The synchronous `@Sendable` callback runs once per failed caller before the usual error is
+thrown, even when callers share an in-flight preparation. Cancellation does not trigger it.
+`YouTubeTVPlaybackFailure` contains only closed categories, flags, counts and numeric status.
+`nil` means unobserved. `authenticated` describes the selected answer after fallback. Compare
+`formatCount`, `directCount` and `cipherOnlyCount` with `resolvedCount` to see where streams
+were lost. A `mediaProbe` failure can include the HTTP status of the rejected media request.
+Log the report rather than the thrown error, which may contain server text.
+
 ## Optional preloading
 
 ```swift

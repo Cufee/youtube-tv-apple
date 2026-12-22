@@ -1,4 +1,5 @@
 import Foundation
+import os
 import XCTest
 @testable import YouTubeTVKit
 
@@ -138,14 +139,28 @@ final class PlaybackTests: XCTestCase {
         let client = world.coreClient(server)
 
         await client.prepare(videoID: "v1")
+        let failures = OSAllocatedUnfairLock(initialState: [YouTubeTVPlaybackFailure]())
         do {
-            _ = try await client.playback(videoID: "v1")
+            _ = try await client.playback(videoID: "v1") { failure in
+                failures.withLock { $0.append(failure) }
+            }
             XCTFail("The failed preparation should fail its first playback")
         } catch YouTubeTVError.requestFailed(let status, _) {
             XCTAssertEqual(status, 500)
+            let failure = try XCTUnwrap(failures.withLock { $0.first })
+            XCTAssertEqual(failure.stage, .player)
+            XCTAssertEqual(failure.category, .http)
+            XCTAssertEqual(failure.coreCode, .requestFailed)
+            XCTAssertEqual(failure.httpStatus, 500)
+            XCTAssertNil(failure.authenticated)
+            XCTAssertNil(failure.formatCount)
+            XCTAssertNil(failure.hasHLS)
         }
 
-        let playback = try await client.playback(videoID: "v1")
+        let playback = try await client.playback(videoID: "v1") { failure in
+            failures.withLock { $0.append(failure) }
+        }
+        XCTAssertEqual(failures.withLock { $0.count }, 1)
         XCTAssertEqual(playback.hlsManifest?.url.absoluteString, World.manifestURL)
     }
 
@@ -169,7 +184,10 @@ final class PlaybackTests: XCTestCase {
         defer { withExtendedLifetime(server) {} }
 
         await assertFails(with: .playbackVerificationRequired) {
-            _ = try await world.coreClient(server).playback(videoID: "v1")
+            _ = try await world.coreClient(server).playback(videoID: "v1") { failure in
+                XCTAssertEqual(failure.category, .challenge)
+                XCTAssertEqual(failure.playability, .loginRequired)
+            }
         }
     }
 
@@ -179,18 +197,114 @@ final class PlaybackTests: XCTestCase {
         let server = try RustHTTPServer(answers: [200, 200], bodies: [visitor, accountGate])
         defer { withExtendedLifetime(server) {} }
         await assertFails(with: .playbackBlocked(.requiresSignIn)) {
-            _ = try await world.coreClient(server).playback(videoID: "v1")
+            _ = try await world.coreClient(server).playback(videoID: "v1") { failure in
+                XCTAssertEqual(failure.category, .signInRequired)
+                XCTAssertEqual(failure.playability, .loginRequired)
+            }
         }
     }
 
     func testRejectedMediaIsNotReturned() async throws {
         let world = World()
+        world.seed()
+        stubTVApp(in: world)
         world.transport.stub("GET", path: "/hls.m3u8", status: 403) { _ in Data() }
-        let server = try RustHTTPServer(answers: [200, 200], bodies: [visitor, player])
+        var first = player
+        first["streamingData"] = ["formats": [["signatureCipher": "test"]]]
+        let server = try RustHTTPServer(answers: [200, 200, 200], bodies: [first, visitor, player])
         defer { withExtendedLifetime(server) {} }
 
+        let client: any YouTubeTVClient = world.coreClient(server)
+        let failures = OSAllocatedUnfairLock(initialState: [YouTubeTVPlaybackFailure]())
         await assertFails(with: .streamsUnavailable) {
-            _ = try await world.coreClient(server).playback(videoID: "v1")
+            _ = try await client.playback(videoID: "v1") { failure in
+                failures.withLock { $0.append(failure) }
+            }
+        }
+        let failure = try XCTUnwrap(failures.withLock { $0.first })
+        XCTAssertEqual(failure.category, .mediaRejected)
+        XCTAssertEqual(failure.stage, .mediaProbe)
+        XCTAssertEqual(failure.httpStatus, 403)
+        XCTAssertNil(failure.coreCode)
+        XCTAssertEqual(failure.playability, .ok)
+        XCTAssertEqual(failure.authenticated, false)
+        XCTAssertEqual(failure.hasHLS, true)
+        XCTAssertEqual(failure.formatCount, 1)
+        XCTAssertEqual(failure.directCount, 1)
+        XCTAssertEqual(failure.cipherOnlyCount, 0)
+        XCTAssertEqual(failure.resolvedCount, 1)
+    }
+
+    func testTransportFailureIsReportedToEachCallerOfOneProbe() async throws {
+        let world = World()
+        world.transport.stub("GET", path: "/hls.m3u8") { _ in throw URLError(.timedOut) }
+        let server = try RustHTTPServer(answers: [200, 200], bodies: [visitor, player])
+        defer { withExtendedLifetime(server) {} }
+        let client = world.coreClient(server)
+        let calls = OSAllocatedUnfairLock(initialState: [Int]())
+        await client.prepare(videoID: "v1")
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for index in 1...2 {
+                group.addTask {
+                    do {
+                        _ = try await client.playback(videoID: "v1") { failure in
+                            XCTAssertEqual(failure.stage, .mediaProbe)
+                            XCTAssertEqual(failure.category, .transport)
+                            XCTAssertNil(failure.httpStatus)
+                            calls.withLock { $0.append(index) }
+                        }
+                        XCTFail("Expected media probe timeout")
+                    } catch YouTubeTVError.network {
+                        XCTAssertTrue(calls.withLock { $0.contains(index) })
+                    }
+                }
+            }
+            try await group.waitForAll()
+        }
+        XCTAssertEqual(calls.withLock { $0.sorted() }, [1, 2])
+        XCTAssertEqual(world.transport.requests(method: "GET", path: "/hls.m3u8").count, 1)
+    }
+
+    func testFailureDistinguishesEmptyAndCipherOnlyAnswersWithoutLoggingServerText() async throws {
+        for ciphered in [false, true] {
+            let world = World()
+            var response = player
+            let formats = ciphered ? [["signatureCipher": "private-marker"]] : []
+            response["streamingData"] = ["formats": formats]
+            let server = try RustHTTPServer(answers: [200, 200, 200, 200], bodies: [visitor, response, visitor, response])
+            defer { withExtendedLifetime(server) {} }
+            let failures = OSAllocatedUnfairLock(initialState: [YouTubeTVPlaybackFailure]())
+            await assertFails(with: .streamsUnavailable) {
+                _ = try await world.coreClient(server).playback(videoID: "v1") { failure in
+                    failures.withLock { $0.append(failure) }
+                }
+            }
+            let failure = try XCTUnwrap(failures.withLock { $0.first })
+            XCTAssertEqual(failure.category, ciphered ? .cipherOnly : .noStreams)
+            XCTAssertEqual(failure.stage, .resolution)
+            XCTAssertEqual(failure.hasHLS, false)
+            XCTAssertEqual(failure.directCount, 0)
+            XCTAssertEqual(failure.cipherOnlyCount, ciphered ? 1 : 0)
+            XCTAssertEqual(failure.resolvedCount, 0)
+            XCTAssertFalse(String(describing: failure).contains("private-marker"))
+        }
+    }
+
+    func testCancelledCallerDoesNotReportSharedFailure() async throws {
+        let world = World()
+        let server = try RustHTTPServer(answers: [200, 500], bodies: [visitor, [:]])
+        defer { withExtendedLifetime(server) {} }
+        let client = world.coreClient(server)
+        await client.prepare(videoID: "v1")
+        let caller = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            _ = try await client.playback(videoID: "v1") { _ in XCTFail("Cancellation reported as a failure") }
+        }
+        do {
+            try await caller.value
+            XCTFail("Expected failure")
+        } catch YouTubeTVError.requestFailed(let status, _) {
+            XCTAssertEqual(status, 500)
         }
     }
 

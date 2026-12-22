@@ -19,8 +19,7 @@ final class ServedHLSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @u
         manifest = YouTubeTVHLSManifest(url: URL(string: "yttv-hls://local/master.m3u8")!, maxHeight: playlist.maxHeight, maxFPS: playlist.maxFPS)
         let fourK = playback.formats.filter { ($0.height ?? 0) >= 2160 }
         diagnostic?("AV1 hardware decode: \(VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1))")
-        diagnostic?("4K formats: \(fourK.map { "\($0.id):\($0.codecs ?? "unknown")" }.joined(separator: " | "))")
-        diagnostic?("HLS master: \(master.replacingOccurrences(of: "\n", with: " ; "))")
+        diagnostic?("4K formats: \(fourK.count) HLS playlists: \(playlist.media.count)")
         self.playback = playback
         self.transport = transport
         formats = playlist.formats

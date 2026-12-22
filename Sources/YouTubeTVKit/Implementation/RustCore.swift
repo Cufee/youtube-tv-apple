@@ -34,11 +34,14 @@ enum RustCore {
         }.value
     }
 
-    static func object(from data: Data) throws -> JSON {
+    static func object(
+        from data: Data, onError: (YouTubeTVPlaybackFailure.CoreCode?, Int?) -> Void = { _, _ in }
+    ) throws -> JSON {
         let json = JSON(data: data)
         guard json["ok"].bool == true else {
             let code = json["error"]["code"].string
             let status = json["error"]["status"].int
+            onError(code.map { YouTubeTVPlaybackFailure.CoreCode(rawValue: $0) ?? .other }, status)
             let message = json["error"]["message"].string ?? "The core refused the request."
             if code == "auth_required", status == nil {
                 throw YouTubeTVError.notSignedIn
