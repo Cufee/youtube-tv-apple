@@ -213,6 +213,13 @@ final class MetadataTests: XCTestCase {
     func testAnonymousRefusalIsMetadataAndChannelHasHeader() async throws {
         let world = World()
         let refusal = ["playabilityStatus": ["status": "UNPLAYABLE", "reason": "Unavailable"]]
+        let conflictingWeb: [String: Any] = [
+            "playabilityStatus": ["status": "UNPLAYABLE"],
+            "currentVideoEndpoint": ["watchEndpoint": ["videoId": videoID]],
+            "microformat": ["playerMicroformatRenderer": [
+                "externalVideoId": "01234567890", "publishDate": "2026-01-02T12:34:56Z",
+            ]],
+        ]
         let header: [String: Any] = [
             "title": "Example",
             "subtitle": ["runs": [["text": "@example"], ["text": "1K subscribers"]]],
@@ -221,7 +228,7 @@ final class MetadataTests: XCTestCase {
             "selectableDescription": ["selectableTextRenderer": ["compactDescription": "About"]],
         ]
         let server = try RustHTTPServer(answers: [200, 200, 200, 200], bodies: [
-            visitor, refusal, refusal, ["header": ["channelHeaderRenderer": header]],
+            visitor, refusal, conflictingWeb, ["header": ["channelHeaderRenderer": header]],
         ])
         defer { withExtendedLifetime(server) {} }
         let client: any YouTubeTVClient = world.coreClient(server)
@@ -231,6 +238,8 @@ final class MetadataTests: XCTestCase {
         XCTAssertEqual(video.availability.status, "UNPLAYABLE")
         XCTAssertEqual(video.availability.reason, "Unavailable")
         XCTAssertFalse(video.isPrivate)
+        XCTAssertNil(video.publishedDate)
+        XCTAssertFalse(video.sources.contains("web_microformat"))
         XCTAssertEqual(video.contentKind.kind, "unknown")
         XCTAssertNil(video.contentKind.source)
         let channel = try await client.channelMetadata(id: channelID)
