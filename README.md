@@ -49,9 +49,9 @@ let related = details.relatedCards
 ```
 
 Swift passes `parts` and the supplied pages to Core. See the
-[Core README](https://github.com/Cufee/youtube-tv-core/blob/v0.10.0/core/README.md#L165-L204)
+[Core README](https://github.com/Cufee/youtube-tv-core/blob/v0.10.1/core/README.md#L165-L204)
 for source selection and fallback rules and the
-[C header](https://github.com/Cufee/youtube-tv-core/blob/v0.10.0/core/include/youtube_tv_core.h)
+[C header](https://github.com/Cufee/youtube-tv-core/blob/v0.10.1/core/include/youtube_tv_core.h)
 for the underlying entry points. During playback,
 `playback.metadata` reads the same player answer locally. Use `metadata?.storyboard` for expanded
 sheets and `metadata?.chapters` for sprite crops. A missing duration does not remove chapters.
