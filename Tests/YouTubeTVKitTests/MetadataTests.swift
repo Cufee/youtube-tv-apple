@@ -12,7 +12,7 @@ final class MetadataTests: XCTestCase {
             "videoDetails": ["videoId": videoID, "title": "Local"],
             "streamingData": ["hlsManifestUrl": "https://example.invalid/live.m3u8"],
         ]
-        let server = try RustHTTPServer(answers: [200, 200, 200], bodies: [visitor, player, [:]])
+        let server = try RustHTTPServer(answers: [200, 200, 200, 200, 200], bodies: [visitor, player, visitor, player, [:]])
         defer { withExtendedLifetime(server) {} }
         let client = YouTubeTV.client(.init(
             keychainServiceName: UUID().uuidString,
@@ -23,6 +23,9 @@ final class MetadataTests: XCTestCase {
         let video = try await client.parseVideo(json: jsonData(player), html: watch)
         XCTAssertEqual(video.id, videoID)
         XCTAssertEqual(video.publishedDate, "2026-01-02")
+        let playerOnly = try await client.parseVideo(json: jsonData(player), html: watch, parts: [.player])
+        XCTAssertNil(playerOnly.publishedDate)
+        XCTAssertEqual(playerOnly.sources, ["player"])
         let chapters = try await client.parseVideo(json: jsonData(player), parts: [.chapters])
         XCTAssertNil(chapters.title)
         let refusal = jsonData(["playabilityStatus": ["status": "UNPLAYABLE"]])
@@ -41,12 +44,13 @@ final class MetadataTests: XCTestCase {
         }
         XCTAssertTrue(server.paths.isEmpty)
 
+        let direct = try await client.videoMetadata(id: videoID, parts: [.player])
+        XCTAssertNil(direct.publishedDate)
+        let playerPaths = ["/fixture/youtubei/v1/visitor_id?prettyPrint=false", "/fixture/youtubei/v1/player?prettyPrint=false"]
+        XCTAssertEqual(server.paths, playerPaths)
         let live = try await client.videoMetadata(id: videoID)
         XCTAssertEqual(live.title, "Local")
-        XCTAssertEqual(server.paths, [
-            "/fixture/youtubei/v1/visitor_id?prettyPrint=false", "/fixture/youtubei/v1/player?prettyPrint=false",
-            "/fixture/watch?v=\(videoID)&hl=en",
-        ])
+        XCTAssertEqual(server.paths, playerPaths + playerPaths + ["/fixture/watch?v=\(videoID)&hl=en"])
     }
 
     func testReplayCardsKeepOwnerAndRendererSignals() async throws {
