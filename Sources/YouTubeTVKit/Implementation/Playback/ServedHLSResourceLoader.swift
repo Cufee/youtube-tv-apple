@@ -7,7 +7,7 @@ import VideoToolbox
 /// player's resource loader, which serves playlists and forwards byte ranges to YouTube.
 final class ServedHLSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendable {
     private let queue = DispatchQueue(label: "YouTubeTVKit.served-hls")
-    private let master: String
+    let master: String
     let manifest: YouTubeTVHLSManifest
     private let playback: YouTubeTVPlayback
     private let transport: any HTTPTransport
@@ -36,7 +36,7 @@ final class ServedHLSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @u
         }
         let path = url.path
         if path == "/master.m3u8" {
-            finish(loadingRequest, data: Data(master.utf8), mimeType: "application/vnd.apple.mpegurl")
+            loadingRequest.finishPlaylist(master)
             return true
         }
         if path.hasSuffix(".m3u8"), !path.hasPrefix("/stream/") {
@@ -48,7 +48,7 @@ final class ServedHLSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @u
             Task {
                 do {
                     let text = try await mediaPlaylist(for: format, name: name)
-                    finish(loadingRequest, data: Data(text.utf8), mimeType: "application/vnd.apple.mpegurl")
+                    loadingRequest.finishPlaylist(text)
                 } catch {
                     loadingRequest.finishLoading(with: error)
                 }
@@ -110,14 +110,17 @@ final class ServedHLSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @u
     private func format(name: String) -> YouTubeTVStreamFormat? {
         formats[name]
     }
+}
 
-    private func finish(_ request: AVAssetResourceLoadingRequest, data: Data, mimeType: String?) {
-        if let info = request.contentInformationRequest {
-            info.contentType = UTType(mimeType: mimeType ?? "")?.identifier ?? "public.m3u-playlist"
+extension AVAssetResourceLoadingRequest {
+    func finishPlaylist(_ playlist: String) {
+        let data = Data(playlist.utf8)
+        if let info = contentInformationRequest {
+            info.contentType = UTType(mimeType: "application/vnd.apple.mpegurl")?.identifier ?? "public.m3u-playlist"
             info.isByteRangeAccessSupported = false
             info.contentLength = Int64(data.count)
         }
-        request.dataRequest?.respond(with: data)
-        request.finishLoading()
+        dataRequest?.respond(with: data)
+        finishLoading()
     }
 }

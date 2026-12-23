@@ -1101,6 +1101,33 @@ import AVFoundation
 extension YouTubeTVPlayableAsset {
     /// A fresh AVFoundation asset whose loader is retained by this handle.
     public func makeAVAsset() -> AVURLAsset { assetFactory() as! AVURLAsset }
+
+    /// Restricts an HLS master to the selected media playlist URLs from AVAssetVariant.
+    /// Retain the returned handle while playing. Keep the original asset for Auto and subsequent
+    /// selections. Only the playback user agent is forwarded to the media hosts.
+    public static func selectingHLSVariants(
+        _ variants: Set<URL>, in asset: AVURLAsset, userAgent: String? = nil
+    ) async throws -> YouTubeTVPlayableAsset {
+        try Task.checkCancellation()
+        guard !variants.isEmpty else { throw YouTubeTVError.streamsUnavailable }
+        let delegate = asset.resourceLoader.delegate
+        let previous = delegate as? HLSVariantResourceLoader
+        let generated = previous?.generated ?? delegate as? ServedHLSResourceLoader
+        let source: (String, URL)
+        if let previous {
+            // Apply manual quality inside an existing restriction, such as SDR-only Auto.
+            source = (previous.master, previous.baseURL)
+        } else if let generated {
+            source = (generated.master, asset.url)
+        } else {
+            source = try await HLSVariantResourceLoader.readMaster(at: asset.url, userAgent: userAgent)
+        }
+        let master = try HLSVariantPlaylist.filtered(source.0, baseURL: source.1, variants: variants)
+        try Task.checkCancellation()
+        let loader = HLSVariantResourceLoader(master: master, baseURL: source.1, generated: generated,
+                                              userAgent: userAgent ?? previous?.userAgent)
+        return YouTubeTVPlayableAsset(loader: loader) { loader.makeAsset() }
+    }
 }
 
 extension YouTubeTVPlayback {
