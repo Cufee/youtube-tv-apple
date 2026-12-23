@@ -19,7 +19,7 @@ It contains no consumer UI or application policy. Portable protocol code lives i
 ## Installation
 
 Add `https://github.com/Cufee/youtube-tv-apple.git` in Xcode and link the `YouTubeTVKit` product.
-For SwiftPM, add `.package(url: "https://github.com/Cufee/youtube-tv-apple.git", from: "0.6.5")`
+For SwiftPM, add `.package(url: "https://github.com/Cufee/youtube-tv-apple.git", from: "0.6.6")`
 and `.product(name: "YouTubeTVKit", package: "youtube-tv-apple")` to your target's dependencies.
 
 ```swift
@@ -49,9 +49,9 @@ let related = details.relatedCards
 ```
 
 Swift passes `parts` and the supplied pages to Core. See the
-[Core README](https://github.com/Cufee/youtube-tv-core/blob/v0.9.22/core/README.md#L131-L153)
+[Core README](https://github.com/Cufee/youtube-tv-core/blob/v0.9.24/core/README.md#L131-L159)
 for source selection and fallback rules and the
-[C header](https://github.com/Cufee/youtube-tv-core/blob/v0.9.22/core/include/youtube_tv_core.h)
+[C header](https://github.com/Cufee/youtube-tv-core/blob/v0.9.24/core/include/youtube_tv_core.h)
 for the underlying entry points. During playback,
 `playback.metadata` reads the same player answer locally. Use `metadata?.storyboard` for expanded
 sheets and `metadata?.chapters` for sprite crops. A missing duration does not remove chapters.
@@ -145,5 +145,6 @@ requests. Media URLs in responses and redirects can still point elsewhere.
 
 ## Platform support
 
-tvOS 16+, iOS 16+, and macOS 13+ on Apple Silicon. Codec support depends on the device and selected
+The package supports tvOS 16+, iOS 16+, and macOS 13+ on Apple Silicon. The tvOS and iOS
+simulator builds include arm64 and x86_64. Codec support depends on the device and selected
 player backend; this package does not promise that every device can decode VP9 or AV1.

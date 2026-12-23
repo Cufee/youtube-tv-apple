@@ -12,7 +12,12 @@ final class MetadataTests: XCTestCase {
             "videoDetails": ["videoId": videoID, "title": "Local"],
             "streamingData": ["hlsManifestUrl": "https://example.invalid/live.m3u8"],
         ]
-        let server = try RustHTTPServer(answers: [200, 200, 200, 200], bodies: [visitor, player, player, [:]])
+        let web: [String: Any] = [
+            "playabilityStatus": ["status": "UNPLAYABLE"],
+            "videoDetails": ["videoId": videoID],
+            "microformat": ["playerMicroformatRenderer": ["publishDate": "2026-01-02T12:34:56Z"]],
+        ]
+        let server = try RustHTTPServer(answers: [200, 200, 200, 200, 200], bodies: [visitor, player, player, [:], web])
         defer { withExtendedLifetime(server) {} }
         let client = YouTubeTV.client(.init(
             keychainServiceName: UUID().uuidString,
@@ -60,7 +65,10 @@ final class MetadataTests: XCTestCase {
         XCTAssertEqual(server.paths, [visitorPath, playerPath])
         let live = try await client.videoMetadata(id: videoID)
         XCTAssertEqual(live.title, "Local")
-        XCTAssertEqual(server.paths, [visitorPath, playerPath, playerPath, "/fixture/watch?v=\(videoID)&hl=en"])
+        XCTAssertEqual(live.availability.status, "OK")
+        XCTAssertEqual(live.publishedDate, "2026-01-02T12:34:56Z")
+        XCTAssertEqual(live.sources.last, "web_microformat")
+        XCTAssertEqual(server.paths, [visitorPath, playerPath, playerPath, "/fixture/watch?v=\(videoID)&hl=en", playerPath])
     }
 
     func testReplayChannelReadsWebHeaderFromJSONOrHTML() async throws {
@@ -212,8 +220,8 @@ final class MetadataTests: XCTestCase {
             "backgroundImage": ["sources": [["url": "https://example.invalid/banner", "width": 640, "height": 160]]],
             "selectableDescription": ["selectableTextRenderer": ["compactDescription": "About"]],
         ]
-        let server = try RustHTTPServer(answers: [200, 200, 200], bodies: [
-            visitor, refusal, ["header": ["channelHeaderRenderer": header]],
+        let server = try RustHTTPServer(answers: [200, 200, 200, 200], bodies: [
+            visitor, refusal, refusal, ["header": ["channelHeaderRenderer": header]],
         ])
         defer { withExtendedLifetime(server) {} }
         let client: any YouTubeTVClient = world.coreClient(server)
