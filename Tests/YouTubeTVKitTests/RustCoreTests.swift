@@ -1,3 +1,4 @@
+import os
 import XCTest
 @testable import YouTubeTVKit
 
@@ -226,7 +227,11 @@ final class RustCoreTests: XCTestCase {
     func testAccountDeliveryRejectsAnUnavailableMediaOrigin() async throws {
         let world = World()
         world.seed()
-        let media = try LoopbackHTTPServer { _, _ in LoopbackHTTPResponse(status: 404) }
+        let paths = OSAllocatedUnfairLock(initialState: [String]())
+        let media = try LoopbackHTTPServer { path, _ in
+            paths.withLock { $0.append(path) }
+            return path == "/track-4" ? LoopbackHTTPResponse(status: 404) : LoopbackHTTPResponse(body: Data(count: 112))
+        }
         defer { media.close() }
         let answer = try deliveryAnswer(origin: media.baseURL, includeAV1: true)
         let server = try RustHTTPServer(answers: [200], bodies: [answer], gatedPlayback: true)
@@ -234,7 +239,17 @@ final class RustCoreTests: XCTestCase {
         var environment = world.environment()
         environment.probe = RustCore.probe
         let client = world.coreClient(server, environment: environment)
-        await assertFails(with: .streamsUnavailable) { _ = try await client.playback(videoID: "v1") }
+        let failures = OSAllocatedUnfairLock(initialState: [YouTubeTVPlaybackFailure]())
+        await assertFails(with: .streamsUnavailable) {
+            _ = try await client.playback(videoID: "v1") { failure in
+                failures.withLock { $0.append(failure) }
+            }
+        }
+        XCTAssertEqual(paths.withLock { $0 }, ["/track-4"])
+        let failure = try XCTUnwrap(failures.withLock { $0.first })
+        XCTAssertEqual(failure.stage, .mediaProbe)
+        XCTAssertEqual(failure.httpStatus, 404)
+        XCTAssertEqual(failure.authenticated, true)
     }
 
     func testUnusableAdaptiveAddressesCannotProduceAPlayableAsset() async throws {
