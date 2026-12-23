@@ -95,7 +95,7 @@ reject unmapped URLs and preserve sprite crops.
 ## Playback failures
 
 Call `playback` once. Core checks the selected media address and handles transient refusals
-on that same address for up to 12 seconds. Calling `playback` again after a failure requests
+on that same address for up to 20 seconds. Calling `playback` again after a failure requests
 a new player answer. The optional diagnostic callback reports the probe's attempt count.
 
 ```swift

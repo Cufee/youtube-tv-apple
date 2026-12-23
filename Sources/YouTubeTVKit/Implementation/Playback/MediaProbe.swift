@@ -47,7 +47,8 @@ extension RustCore {
         let request = try JSON.parserRequest("probe", json: nil, fields: [
             "playback": input,
             "options": ["codecs": formats.compactMap(\.codecs), "preferred_languages": Locale.preferredLanguages],
-            "timeout_ms": 15_000,
+            "retry_ms": 20_000,
+            "timeout_ms": 25_000,
         ])
         return try object(from: try await player(request)).decodeMetadata()
     }
