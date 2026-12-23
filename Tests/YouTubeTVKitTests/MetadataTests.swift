@@ -67,6 +67,10 @@ final class MetadataTests: XCTestCase {
         XCTAssertEqual(channel.title, "Example")
         XCTAssertEqual(channel.handle, "@example")
         XCTAssertEqual(channel.subscriberLabel, "42K subscribers")
+
+        let videosOnly = page.replacingOccurrences(of: "42K subscribers", with: "15 videos")
+        let withoutSubscribers = try await World().client.parseChannel(channelID: channelID, html: videosOnly)
+        XCTAssertNil(withoutSubscribers.subscriberLabel)
     }
 
     func testReplayCardsKeepOwnerAndRendererSignals() async throws {
@@ -95,6 +99,15 @@ final class MetadataTests: XCTestCase {
         XCTAssertEqual(cards.first?.contentKind.kind, "stream")
         XCTAssertEqual(cards.first { $0.id == "abcdefghij3" }?.contentKind.kind, "short")
         XCTAssertEqual(cards.last?.durationSeconds, 63)
+
+        let page = YouTubeTVPage(sections: [])
+        let channel = YouTubeTVChannel(id: channelID, title: "Example")
+        let uploads = YouTubeTVChannelPage(channel: channel, page: page, uploadCards: cards)
+        let details = YouTubeTVVideoDetails(videoID: videoID, title: "Example", related: page, relatedCards: cards)
+        XCTAssertEqual(uploads.uploadCards, cards)
+        XCTAssertEqual(details.relatedCards, cards)
+        XCTAssertTrue(YouTubeTVChannelPage(channel: channel, page: page).uploadCards.isEmpty)
+        XCTAssertTrue(YouTubeTVVideoDetails(videoID: videoID, title: "Example", related: page).relatedCards.isEmpty)
     }
 
     func testSignedInVideoKeepsChaptersWithoutDurationAndSkipsWatchPage() async throws {

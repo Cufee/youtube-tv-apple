@@ -578,6 +578,17 @@ public struct YouTubeTVChannelPage: Hashable, Sendable {
         self.bannerURL = bannerURL
         self.page = page
     }
+
+    public init(
+        channel: YouTubeTVChannel,
+        description: String? = nil,
+        bannerURL: URL? = nil,
+        page: YouTubeTVPage,
+        uploadCards: [YouTubeTVCard]
+    ) {
+        self.init(channel: channel, description: description, bannerURL: bannerURL, page: page)
+        self.uploadCards = uploadCards
+    }
 }
 
 /// A video's details.
@@ -617,6 +628,26 @@ public struct YouTubeTVVideoDetails: Hashable, Sendable {
         self.rating = rating
         self.isSubscribed = isSubscribed
         self.related = related
+    }
+
+    public init(
+        videoID: String,
+        title: String,
+        channel: YouTubeTVChannel? = nil,
+        viewCountLabel: String? = nil,
+        publishedLabel: String? = nil,
+        isLive: Bool = false,
+        rating: YouTubeTVRating? = nil,
+        isSubscribed: Bool? = nil,
+        related: YouTubeTVPage,
+        relatedCards: [YouTubeTVCard]
+    ) {
+        self.init(
+            videoID: videoID, title: title, channel: channel, viewCountLabel: viewCountLabel,
+            publishedLabel: publishedLabel, isLive: isLive, rating: rating, isSubscribed: isSubscribed,
+            related: related
+        )
+        self.relatedCards = relatedCards
     }
 }
 
