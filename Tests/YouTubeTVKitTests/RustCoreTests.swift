@@ -68,7 +68,7 @@ final class RustCoreTests: XCTestCase {
         }
     }
 
-    private func deliveryAnswer(origin: URL, includeAV1: Bool = false) throws -> [String: Any] {
+    private func deliveryAnswer(origin: URL) throws -> [String: Any] {
         var splitPlayer = player
         var streaming = try XCTUnwrap(player["streamingData"] as? [String: Any])
         var formats = try XCTUnwrap(streaming["adaptiveFormats"] as? [[String: Any]])
@@ -79,13 +79,13 @@ final class RustCoreTests: XCTestCase {
         var dubbed = formats[1]
         formats[1]["audioTrack"] = ["id": "en.0", "displayName": "English", "audioIsDefault": true]
         dubbed["audioTrack"] = ["id": "es.1", "displayName": "Spanish"]
-        formats += [lower, dubbed]
-        if includeAV1 {
-            formats.append([
-                "itag": 401, "mimeType": "video/mp4; codecs=\"av01.0.12M.08\"",
-                "width": 3840, "height": 2160, "fps": 30, "bitrate": 12_000_000,
-            ])
-        }
+        formats += [lower, dubbed, [
+            "itag": 401, "mimeType": "video/mp4; codecs=\"av01.0.12M.08\"",
+            "width": 3840, "height": 2160, "fps": 30, "bitrate": 12_000_000,
+        ], [
+            "itag": 399, "mimeType": "video/mp4; codecs=\"av01.0.08M.08\"",
+            "width": 1920, "height": 1080, "fps": 30, "bitrate": 3_000_000,
+        ]]
         for i in formats.indices {
             formats[i]["url"] = origin.appendingPathComponent("track-\(i)").absoluteString
             formats[i]["initRange"] = ["start": "0", "end": "7"]
@@ -103,7 +103,7 @@ final class RustCoreTests: XCTestCase {
     }
 
     private func deliveryOrigin() throws -> LoopbackHTTPServer {
-        let tracks: [String: UInt8] = ["/track-0": 1, "/track-1": 2, "/track-2": 3, "/track-3": 4, "/track-4": 5]
+        let tracks: [String: UInt8] = ["/track-0": 1, "/track-1": 2, "/track-2": 3, "/track-3": 4, "/track-4": 5, "/track-5": 6]
         return try LoopbackHTTPServer { path, _ in
             guard let marker = tracks[path] else { return LoopbackHTTPResponse(status: 404) }
             // The two audio tracks share itag 140 but have different fragment boundaries.
@@ -118,14 +118,16 @@ final class RustCoreTests: XCTestCase {
         let media = try deliveryOrigin()
         defer { media.close() }
         var bodies: [[String: Any]] = [["responseContext": ["visitorData": "anonymous-visitor"]]]
-        var answer = try deliveryAnswer(origin: media.baseURL, includeAV1: true)
+        var answer = try deliveryAnswer(origin: media.baseURL)
         for id in 1...17 {
             answer["videoDetails"] = ["videoId": "v\(id)", "lengthSeconds": "600"]
             bodies.append(answer)
         }
         let server = try RustHTTPServer(answers: Array(repeating: 200, count: bodies.count), bodies: bodies)
         defer { withExtendedLifetime(server) {} }
-        let client = World().coreClient(server, environment: .live)
+        var environment = ClientEnvironment.live
+        environment.supportsAV1 = true
+        let client = World().coreClient(server, environment: environment)
         let first = try await client.playback(videoID: "v1")
         let url = try first.makeAVAsset().url
         XCTAssertEqual(url.host, "127.0.0.1")
@@ -149,7 +151,7 @@ final class RustCoreTests: XCTestCase {
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         let master = String(decoding: data, as: UTF8.self)
         let variants = master.split(separator: "\n").filter { $0.hasPrefix("#EXT-X-STREAM-INF:") }
-        XCTAssertEqual(variants.compactMap { $0.firstMatch(of: /RESOLUTION=\d+x(\d+)/)?.1 }, ["2160", "1080", "720"])
+        XCTAssertEqual(variants.compactMap { $0.firstMatch(of: /RESOLUTION=\d+x(\d+)/)?.1 }, ["2160", "1080", "1080", "720"])
         XCTAssertTrue(try XCTUnwrap(variants.first).contains("av01"))
         XCTAssertTrue(try XCTUnwrap(variants.dropFirst().first).contains("avc1"))
     }
@@ -159,9 +161,12 @@ final class RustCoreTests: XCTestCase {
         defer { media.close() }
         let world = World()
         let visitor = ["responseContext": ["visitorData": "anonymous-visitor"]]
-        let server = try RustHTTPServer(answers: [200, 200], bodies: [visitor, deliveryAnswer(origin: media.baseURL)])
+        let answer = try deliveryAnswer(origin: media.baseURL)
+        let server = try RustHTTPServer(answers: [200, 200], bodies: [visitor, answer])
         defer { withExtendedLifetime(server) {} }
-        let client = world.coreClient(server, environment: .live)
+        var environment = ClientEnvironment.live
+        environment.supportsAV1 = false
+        let client = world.coreClient(server, environment: environment)
 
         let playback = try await client.playback(videoID: "v1")
 
@@ -172,7 +177,7 @@ final class RustCoreTests: XCTestCase {
         XCTAssertNil(playback.playableAsset)
         XCTAssertNil(playback.authorizedAccountID)
         XCTAssertEqual(playback.metadata?.publishedAt?.timeIntervalSince1970, 1_704_067_200)
-        XCTAssertEqual(playback.metadata?.formats.map(\.itag), ["137", "140", "136", "140"])
+        XCTAssertEqual(playback.metadata?.formats.map(\.itag), ["137", "140", "136", "140", "401", "399"])
         XCTAssertEqual(playback.chapters.map(\.endSeconds), [20, 40, 600])
         XCTAssertEqual(server.paths.count, 2)
 
@@ -185,6 +190,7 @@ final class RustCoreTests: XCTestCase {
             return data
         }
         let master = String(decoding: try await fetch(url), as: UTF8.self).split(separator: "\n")
+        XCTAssertFalse(master.contains { $0.contains("av01") })
         let audio = master.filter { $0.hasPrefix("#EXT-X-MEDIA:") && $0.contains("TYPE=AUDIO") }
         XCTAssertEqual(audio.count, 2)
         XCTAssertEqual(audio.filter { $0.contains("DEFAULT=YES") }.count, 1)
@@ -230,13 +236,14 @@ final class RustCoreTests: XCTestCase {
         let paths = OSAllocatedUnfairLock(initialState: [String]())
         let media = try LoopbackHTTPServer { path, _ in
             paths.withLock { $0.append(path) }
-            return path == "/track-4" ? LoopbackHTTPResponse(status: 404) : LoopbackHTTPResponse(body: Data(count: 112))
+            return path == "/track-0" ? LoopbackHTTPResponse(status: 404) : LoopbackHTTPResponse(body: Data(count: 112))
         }
         defer { media.close() }
-        let answer = try deliveryAnswer(origin: media.baseURL, includeAV1: true)
+        let answer = try deliveryAnswer(origin: media.baseURL)
         let server = try RustHTTPServer(answers: [200], bodies: [answer], gatedPlayback: true)
         defer { withExtendedLifetime(server) {} }
         var environment = world.environment()
+        environment.supportsAV1 = false
         environment.probe = RustCore.probe
         let client = world.coreClient(server, environment: environment)
         let failures = OSAllocatedUnfairLock(initialState: [YouTubeTVPlaybackFailure]())
@@ -245,7 +252,7 @@ final class RustCoreTests: XCTestCase {
                 failures.withLock { $0.append(failure) }
             }
         }
-        XCTAssertEqual(paths.withLock { $0 }, ["/track-4"])
+        XCTAssertEqual(paths.withLock { $0 }, ["/track-0"])
         let failure = try XCTUnwrap(failures.withLock { $0.first })
         XCTAssertEqual(failure.stage, .mediaProbe)
         XCTAssertEqual(failure.httpStatus, 404)

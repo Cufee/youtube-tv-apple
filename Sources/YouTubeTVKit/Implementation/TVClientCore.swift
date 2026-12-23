@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import VideoToolbox
 
 typealias MediaProbe = @Sendable (YouTubeTVPlayback) async throws -> MediaProbeResult
 
@@ -8,6 +9,7 @@ struct ClientEnvironment: Sendable {
     var transport: (any HTTPTransport)?
     var probe: MediaProbe = RustCore.probe
     var clock = ClientClock.live
+    var supportsAV1 = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
     /// Solves YouTube's n-parameter challenges. The live one runs yt-dlp's solver in JavaScriptCore.
     var solveNSig: @Sendable (_ challenges: [String], _ playerScript: String) async throws -> [String: String] = {
         try await NSigSolver.solve($0, playerScript: $1)
@@ -55,6 +57,7 @@ actor TVClientCore: YouTubeTVClient {
     private let solveNSig: @Sendable (_ challenges: [String], _ playerScript: String) async throws -> [String: String]
     private let solveSignature: @Sendable (_ challenges: [String], _ playerScript: String) async throws -> [String: String]
     private let servesHLS: Bool
+    private let supportsAV1: Bool
     private let coreConfig: [String: String]
     private let diagnostic: (@Sendable (String) -> Void)?
     /// The tracking values of the last playback answer for each video, by account turn.
@@ -117,6 +120,7 @@ actor TVClientCore: YouTubeTVClient {
         self.solveNSig = environment.solveNSig
         self.solveSignature = environment.solveSignature
         self.servesHLS = environment.servesHLS
+        self.supportsAV1 = environment.supportsAV1
         self.diagnostic = environment.diagnostic
     }
 
@@ -607,6 +611,7 @@ actor TVClientCore: YouTubeTVClient {
             "video_id": videoID,
             "visitor_data": visitorData ?? "",
             "html5_preference": "HTML5_PREF_WANTS",
+            "delivery_av1": supportsAV1,
             "config": coreConfig,
         ]
         if let session {
