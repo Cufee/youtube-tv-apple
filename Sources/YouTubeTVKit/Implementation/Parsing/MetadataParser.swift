@@ -5,7 +5,16 @@ public extension YouTubeTVClient {
         try await videoMetadata(id: id, parts: [])
     }
 
+    /// The first page of a channel's public uploads, newest first.
+    func uploads(id: String) async throws -> YouTubeTVUploadsPage {
+        try await uploads(id: id, continuation: nil)
+    }
+
     // Older third-party clients can still conform without implementing the new network calls.
+    func uploads(id: String, continuation: String?) async throws -> YouTubeTVUploadsPage {
+        throw YouTubeTVError.requestFailed(statusCode: nil, message: "This client does not implement channel uploads.")
+    }
+
     func videoMetadata(id: String, parts: [YouTubeTVVideoPart]) async throws -> YouTubeTVVideoMetadata {
         throw YouTubeTVError.requestFailed(statusCode: nil, message: "This client does not implement video metadata.")
     }

@@ -113,8 +113,11 @@ public protocol YouTubeTVClient: Sendable {
     /// Videos in a playlist.
     func playlist(id: YouTubeTVPlaylist.ID) async throws -> YouTubeTVPage
 
-    /// A channel's header and its videos.
+    /// A channel's header and Home shelves. Use `uploads(id:)` for the newest videos.
     func channel(id: YouTubeTVChannel.ID) async throws -> YouTubeTVChannelPage
+
+    /// Public uploads, newest first. Pass the previous page's continuation for the same channel.
+    func uploads(id: YouTubeTVChannel.ID, continuation: String?) async throws -> YouTubeTVUploadsPage
 
     /// Search results for `text`.
     func search(_ text: String) async throws -> YouTubeTVPage
@@ -563,13 +566,13 @@ public struct YouTubeTVContinuation: Hashable, Sendable {
     }
 }
 
-/// A channel's header and its videos.
+/// A channel's header and Home shelves.
 public struct YouTubeTVChannelPage: Hashable, Sendable {
     public let channel: YouTubeTVChannel
     public let description: String?
     public let bannerURL: URL?
     public let page: YouTubeTVPage
-    /// Video cards in the channel's Videos browse response, in core order.
+    /// Cards from the Home shelves, including recommendations. Use `uploads(id:)` for uploads.
     public internal(set) var uploadCards: [YouTubeTVCard] = []
 
     public init(channel: YouTubeTVChannel, description: String? = nil, bannerURL: URL? = nil, page: YouTubeTVPage) {

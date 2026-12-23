@@ -322,6 +322,12 @@ actor TVClientCore: YouTubeTVClient {
         return channel
     }
 
+    func uploads(id: String, continuation: String?) async throws -> YouTubeTVUploadsPage {
+        var request: [String: Any] = ["type": "uploads", "channel_id": id, "config": coreConfig]
+        request["continuation"] = continuation
+        return try await RustCore.parse(JSONSerialization.data(withJSONObject: request))
+    }
+
     func videoMetadata(id: String, parts: [YouTubeTVVideoPart]) async throws -> YouTubeTVVideoMetadata {
         let json = try await personalCall(.video, body: ["video_id": id, "parts": parts.map(\.rawValue)])
         return try json.decodeMetadata()

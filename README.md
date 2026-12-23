@@ -19,7 +19,7 @@ It contains no consumer UI or application policy. Portable protocol code lives i
 ## Installation
 
 Add `https://github.com/Cufee/youtube-tv-apple.git` in Xcode and link the `YouTubeTVKit` product.
-For SwiftPM, add `.package(url: "https://github.com/Cufee/youtube-tv-apple.git", from: "0.6.8")`
+For SwiftPM, add `.package(url: "https://github.com/Cufee/youtube-tv-apple.git", from: "0.6.9")`
 and `.product(name: "YouTubeTVKit", package: "youtube-tv-apple")` to your target's dependencies.
 
 ```swift
@@ -43,15 +43,24 @@ sign-in, age or bot check. Transport failures and invalid inputs throw.
 ```swift
 let video = try await client.videoMetadata(id: videoID)
 let header = try await client.channelMetadata(id: channelID)
-let uploads = try await client.channel(id: channelID).uploadCards
+let home = try await client.channel(id: channelID)
+let uploads = try await client.uploads(id: channelID)
+if let token = uploads.continuation {
+    let next = try await client.uploads(id: channelID, continuation: token)
+    print(next.cards.count)
+}
 let details = try await client.video(id: videoID) // rating, subscription and related page
 let related = details.relatedCards
 ```
 
+`uploads.cards` lists public uploads newest first, even when signed in. Pass its continuation
+only to `uploads` for the same channel. A nil continuation means the last page. `home.page`
+and the legacy `home.uploadCards` include curated Home shelves and recommendations.
+
 Swift passes `parts` and the supplied pages to Core. See the
-[Core README](https://github.com/Cufee/youtube-tv-core/blob/v0.10.1/core/README.md#L165-L204)
+[Core README](https://github.com/Cufee/youtube-tv-core/blob/v0.10.3/core/README.md#control-api)
 for source selection and fallback rules and the
-[C header](https://github.com/Cufee/youtube-tv-core/blob/v0.10.1/core/include/youtube_tv_core.h)
+[C header](https://github.com/Cufee/youtube-tv-core/blob/v0.10.3/core/include/youtube_tv_core.h)
 for the underlying entry points. During playback,
 `playback.metadata` reads the same player answer locally. Use `metadata?.storyboard` for expanded
 sheets and `metadata?.chapters` for sprite crops. A missing duration does not remove chapters.
@@ -61,8 +70,7 @@ Only select a frame by playback time when the interval is positive.
 as supplied, including `unknown` when no signal exists.
 
 Header metadata includes `thumbnails` (avatars), `banner`, `handle` and `subscriberLabel` when
-available. Listings come from the separate browse and next calls above. Their card arrays cover
-the current response. Keep using `page` and `related` for sections and pagination.
+available. Use `home.page` and `details.related` for Home and related video sections and pagination.
 
 ## Offline replay
 
@@ -83,7 +91,8 @@ Scripted clients can keep the original cards alongside their sections. Omit the 
 for an empty array. Both arrays are read-only outside the package.
 
 ```swift
-let uploads = YouTubeTVChannelPage(channel: owner, page: videos, uploadCards: cards)
+let home = YouTubeTVChannelPage(channel: owner, page: videos, uploadCards: cards)
+let uploads = YouTubeTVUploadsPage(channelID: owner.id, cards: uploadCards)
 let related = try await client.parseCards(json: nextData)
 let details = YouTubeTVVideoDetails(videoID: videoID, title: title, related: suggestions, relatedCards: related)
 ```

@@ -269,6 +269,31 @@ final class MetadataTests: XCTestCase {
         XCTAssertEqual(channel.description, page.description)
     }
 
+    func testUploadsUseTheirOwnAnonymousPlaylistAndContinuationEvenWhenSignedIn() async throws {
+        let world = World()
+        world.seed()
+        let first: [String: Any] = ["contents": [
+            ["playlistVideoRenderer": ["videoId": "abcdefghij2"]],
+            ["playlistVideoRenderer": ["videoId": "abcdefghij1"]],
+            ["continuationItemRenderer": ["continuationEndpoint": ["continuationCommand": ["token": "next+/="]]]],
+        ]]
+        let last = ["contents": [["playlistVideoRenderer": ["videoId": "abcdefghij0"]]]]
+        let server = try RustHTTPServer(answers: [200, 200], bodies: [first, last])
+        defer { withExtendedLifetime(server) {} }
+        let client: any YouTubeTVClient = world.coreClient(server)
+        let uploads = try await client.uploads(id: channelID)
+        XCTAssertEqual(uploads.channelID, channelID)
+        XCTAssertEqual(uploads.cards.map(\.id), ["abcdefghij2", "abcdefghij1"])
+        XCTAssertEqual(uploads.continuation, "next+/=")
+        let next = try await client.uploads(id: channelID, continuation: uploads.continuation)
+        XCTAssertEqual(next.cards.map(\.id), ["abcdefghij0"])
+        XCTAssertNil(next.continuation)
+        XCTAssertEqual(server.authorizations, [nil, nil])
+        XCTAssertEqual(server.bodies.first?["browseId"] as? String, "VLUUabcdefghijklmnopqrstuv")
+        XCTAssertNil(server.bodies.last?["browseId"])
+        XCTAssertEqual(server.bodies.last?["continuation"] as? String, "next+/=")
+    }
+
     func testCardsShareCatalogResponsesAndKeepRatings() async throws {
         let world = World()
         world.seed()
@@ -278,10 +303,10 @@ final class MetadataTests: XCTestCase {
         let server = try RustHTTPServer(answers: [200, 200], bodies: bodies)
         defer { withExtendedLifetime(server) {} }
         let client = world.coreClient(server)
-        let uploads = try await client.channel(id: channelID)
+        let home = try await client.channel(id: channelID)
         let details = try await client.video(id: videoID)
-        XCTAssertEqual(uploads.uploadCards.map(\.id), uploads.page.videos.map(\.id))
-        XCTAssertEqual(uploads.uploadCards.count, 4)
+        XCTAssertEqual(home.uploadCards.map(\.id), home.page.videos.map(\.id))
+        XCTAssertEqual(home.uploadCards.count, 4)
         XCTAssertEqual(details.rating, YouTubeTVRating.none)
         XCTAssertEqual(details.relatedCards.map(\.id), details.related.videos.map(\.id))
         XCTAssertEqual(details.relatedCards.count, 3)

@@ -83,6 +83,21 @@ public struct YouTubeTVChannelMetadata: Identifiable, Decodable, Hashable, Senda
     public let sources: [String]
 }
 
+/// A page of public uploads, separate from the channel's Home shelves.
+public struct YouTubeTVUploadsPage: Decodable, Hashable, Sendable {
+    private let channelId: String
+    public var channelID: String { channelId }
+    public let cards: [YouTubeTVCard]
+    /// Pass to `uploads(id:continuation:)`, not `loadMore(_:)`. Nil on the last page.
+    public let continuation: String?
+
+    public init(channelID: String, cards: [YouTubeTVCard], continuation: String? = nil) {
+        self.channelId = channelID
+        self.cards = cards
+        self.continuation = continuation
+    }
+}
+
 public struct YouTubeTVCard: Identifiable, Decodable, Hashable, Sendable {
     public struct Shelf: Decodable, Hashable, Sendable {
         public let title, kind: String?
