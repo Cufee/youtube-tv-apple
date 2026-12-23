@@ -269,15 +269,19 @@ final class MetadataTests: XCTestCase {
         XCTAssertEqual(channel.description, page.description)
     }
 
-    func testUploadsUseTheirOwnAnonymousPlaylistAndContinuationEvenWhenSignedIn() async throws {
+    func testUploadsUseThePublicVideosTabAndItsContinuationEvenWhenSignedIn() async throws {
         let world = World()
         world.seed()
-        let first: [String: Any] = ["contents": [
-            ["playlistVideoRenderer": ["videoId": "abcdefghij2"]],
-            ["playlistVideoRenderer": ["videoId": "abcdefghij1"]],
+        let grid: [[String: Any]] = [
+            ["videoRenderer": ["videoId": "abcdefghij2"]],
+            ["videoRenderer": ["videoId": "abcdefghij1"]],
             ["continuationItemRenderer": ["continuationEndpoint": ["continuationCommand": ["token": "next+/="]]]],
-        ]]
-        let last = ["contents": [["playlistVideoRenderer": ["videoId": "abcdefghij0"]]]]
+        ]
+        let tab: [String: Any] = ["selected": true, "content": ["richGridRenderer": ["contents": grid]]]
+        let first = ["contents": ["twoColumnBrowseResultsRenderer": ["tabs": [["tabRenderer": tab]]]]]
+        let last = ["onResponseReceivedActions": [["appendContinuationItemsAction": [
+            "continuationItems": [["videoRenderer": ["videoId": "abcdefghij0"]]],
+        ]]]]
         let server = try RustHTTPServer(answers: [200, 200], bodies: [first, last])
         defer { withExtendedLifetime(server) {} }
         let client: any YouTubeTVClient = world.coreClient(server)
@@ -289,7 +293,8 @@ final class MetadataTests: XCTestCase {
         XCTAssertEqual(next.cards.map(\.id), ["abcdefghij0"])
         XCTAssertNil(next.continuation)
         XCTAssertEqual(server.authorizations, [nil, nil])
-        XCTAssertEqual(server.bodies.first?["browseId"] as? String, "VLUUabcdefghijklmnopqrstuv")
+        XCTAssertEqual(server.bodies.first?["browseId"] as? String, channelID)
+        XCTAssertEqual(server.bodies.first?["params"] as? String, "EgZ2aWRlb3PyBgQKAjoA")
         XCTAssertNil(server.bodies.last?["browseId"])
         XCTAssertEqual(server.bodies.last?["continuation"] as? String, "next+/=")
     }

@@ -5,7 +5,7 @@ public extension YouTubeTVClient {
         try await videoMetadata(id: id, parts: [])
     }
 
-    /// The first page of a channel's public uploads, newest first.
+    /// The first page of a channel's public Videos tab, newest first.
     func uploads(id: String) async throws -> YouTubeTVUploadsPage {
         try await uploads(id: id, continuation: nil)
     }

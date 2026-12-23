@@ -137,10 +137,11 @@ enum PlayerParser {
 
     /// The same address with its n value replaced by the one the player script derives.
     static func replacingNParameter(in url: URL, with solved: [String: String]) -> URL {
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let n = components.queryItems?.first(where: { $0.name == "n" })?.value,
+        guard !solved.isEmpty, var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let items = components.queryItems,
+              let n = items.first(where: { $0.name == "n" })?.value,
               let replacement = solved[n] else { return url }
-        components.queryItems = (components.queryItems ?? []).map {
+        components.queryItems = items.map {
             $0.name == "n" ? URLQueryItem(name: "n", value: replacement) : $0
         }
         return components.url ?? url

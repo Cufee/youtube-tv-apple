@@ -83,7 +83,7 @@ public struct YouTubeTVChannelMetadata: Identifiable, Decodable, Hashable, Senda
     public let sources: [String]
 }
 
-/// A page of public uploads, separate from the channel's Home shelves.
+/// A page from the channel's public Videos tab, in YouTube's order.
 public struct YouTubeTVUploadsPage: Decodable, Hashable, Sendable {
     private let channelId: String
     public var channelID: String { channelId }

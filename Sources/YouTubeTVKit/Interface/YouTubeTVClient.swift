@@ -116,7 +116,7 @@ public protocol YouTubeTVClient: Sendable {
     /// A channel's header and Home shelves. Use `uploads(id:)` for the newest videos.
     func channel(id: YouTubeTVChannel.ID) async throws -> YouTubeTVChannelPage
 
-    /// Public uploads, newest first. Pass the previous page's continuation for the same channel.
+    /// The public Videos tab, newest first. Pass the previous page's continuation for the same channel.
     func uploads(id: YouTubeTVChannel.ID, continuation: String?) async throws -> YouTubeTVUploadsPage
 
     /// Search results for `text`.

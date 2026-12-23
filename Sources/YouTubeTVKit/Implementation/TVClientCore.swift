@@ -579,8 +579,7 @@ actor TVClientCore: YouTubeTVClient {
         playbackTracking[videoID] = (issued, accountTurn, clock.now())
     }
 
-    private func signatureSolutions(in response: JSON, playerScript: String) async throws -> [String: String] {
-        let challenges = PlayerParser.signatureChallenges(in: response)
+    private func signatureSolutions(_ challenges: [String], playerScript: String) async throws -> [String: String] {
         guard !challenges.isEmpty else { return [:] }
         let solved = try await solveSignature(challenges, playerScript)
         let missing = challenges.filter { solved[$0]?.isEmpty != false }
@@ -630,8 +629,9 @@ actor TVClientCore: YouTubeTVClient {
             }
 
             let challenges = PlayerParser.nParameters(in: json)
+            let signatures = PlayerParser.signatureChallenges(in: json)
             var playerScript = ""
-            if !challenges.isEmpty || !PlayerParser.signatureChallenges(in: json).isEmpty {
+            if !challenges.isEmpty || !signatures.isEmpty {
                 playerScript = try await downgradedPlayerScript()
             }
             let solved = challenges.isEmpty ? [:] : try await solveNSig(challenges, playerScript)
@@ -641,7 +641,7 @@ actor TVClientCore: YouTubeTVClient {
                     "The player script did not solve \(missing.count) stream challenge(s)."
                 )
             }
-            let solvedSignatures = try await signatureSolutions(in: json, playerScript: playerScript)
+            let solvedSignatures = try await signatureSolutions(signatures, playerScript: playerScript)
             let authenticated = report.authenticated == true
             // An unavailable optional enrichment must not prevent otherwise valid playback.
             let metadata = try? await RustCore.playbackMetadata(

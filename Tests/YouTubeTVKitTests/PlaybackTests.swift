@@ -146,6 +146,23 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(contentContext["signatureTimestamp"] as? Int, 20788)
     }
 
+    func testSignInGateKeepsAnAccountAnswerWithOnlyCipheredFormats() async throws {
+        let world = World()
+        world.seed()
+        stubTVApp(in: world)
+        var answer = player
+        answer["streamingData"] = ["formats": [[
+            "itag": 18, "mimeType": "video/mp4",
+            "signatureCipher": "url=https%3A%2F%2Fstream.example.invalid%2Fvideo.mp4&sp=sig&s=challenge",
+        ]]]
+        let server = try RustHTTPServer(answers: [200], bodies: [answer], gatedPlayback: true)
+        defer { withExtendedLifetime(server) {} }
+        let playback = try await world.coreClient(server).playback(videoID: "v1")
+        XCTAssertEqual(playback.authorizedAccountID, "page:jane")
+        XCTAssertEqual(playback.formats.map(\.url.absoluteString), ["https://stream.example.invalid/video.mp4?sig=solved"])
+        XCTAssertEqual(server.authorizations.compactMap { $0 }, ["Bearer Access-1"])
+    }
+
     func testExpiredCredentialIsRenewedAndRetried() async throws {
         let world = World()
         world.seed(expiresIn: -1)

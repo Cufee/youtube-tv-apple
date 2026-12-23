@@ -19,7 +19,7 @@ It contains no consumer UI or application policy. Portable protocol code lives i
 ## Installation
 
 Add `https://github.com/Cufee/youtube-tv-apple.git` in Xcode and link the `YouTubeTVKit` product.
-For SwiftPM, add `.package(url: "https://github.com/Cufee/youtube-tv-apple.git", from: "0.6.10")`
+For SwiftPM, add `.package(url: "https://github.com/Cufee/youtube-tv-apple.git", from: "0.6.11")`
 and `.product(name: "YouTubeTVKit", package: "youtube-tv-apple")` to your target's dependencies.
 
 ```swift
@@ -32,6 +32,10 @@ let asset = try playback.makeAVAsset()
 
 Keep `playback` alive for as long as its generated asset is in use. The playback value retains the
 resource loader, so no global registry is required.
+
+Reuse your `AVPlayer` and attach `AVPlayerItem(asset: asset)` as soon as you know which stream
+to play. If you only need variants for the quality menu, load them from the same asset while
+playback starts. Wait for them first if they determine which stream the viewer can play.
 
 ## Metadata and cards
 
@@ -53,14 +57,16 @@ let details = try await client.video(id: videoID) // rating, subscription and re
 let related = details.relatedCards
 ```
 
-`uploads.cards` lists public uploads newest first, even when signed in. Pass its continuation
-only to `uploads` for the same channel. A nil continuation means the last page. `home.page`
+`uploads.cards` follows the public Videos tab, newest first, even when signed in. It excludes
+the separate Shorts tab. Start at page one when upgrading from the mixed uploads playlist in
+0.6.9 or 0.6.10. Pass a continuation only to `uploads` for the same channel. A nil continuation
+means the last page. `home.page`
 and the legacy `home.uploadCards` include curated Home shelves and recommendations.
 
 Swift passes `parts` and the supplied pages to Core. See the
-[Core README](https://github.com/Cufee/youtube-tv-core/blob/v0.10.4/core/README.md#control-api)
+[Core README](https://github.com/Cufee/youtube-tv-core/blob/v0.10.5/core/README.md#control-api)
 for source selection and fallback rules and the
-[C header](https://github.com/Cufee/youtube-tv-core/blob/v0.10.4/core/include/youtube_tv_core.h)
+[C header](https://github.com/Cufee/youtube-tv-core/blob/v0.10.5/core/include/youtube_tv_core.h)
 for the underlying entry points. During playback,
 `playback.metadata` reads the same player answer locally. Use `metadata?.storyboard` for expanded
 sheets and `metadata?.chapters` for sprite crops. A missing duration does not remove chapters.
