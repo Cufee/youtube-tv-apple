@@ -12,7 +12,7 @@ final class MetadataTests: XCTestCase {
             "videoDetails": ["videoId": videoID, "title": "Local"],
             "streamingData": ["hlsManifestUrl": "https://example.invalid/live.m3u8"],
         ]
-        let server = try RustHTTPServer(answers: [200, 200, 200, 200, 200], bodies: [visitor, player, visitor, player, [:]])
+        let server = try RustHTTPServer(answers: [200, 200, 200, 200], bodies: [visitor, player, player, [:]])
         defer { withExtendedLifetime(server) {} }
         let client = YouTubeTV.client(.init(
             keychainServiceName: UUID().uuidString,
@@ -47,29 +47,37 @@ final class MetadataTests: XCTestCase {
 
         let direct = try await client.videoMetadata(id: videoID, parts: [.player])
         XCTAssertNil(direct.publishedDate)
-        let playerPaths = ["/fixture/youtubei/v1/visitor_id?prettyPrint=false", "/fixture/youtubei/v1/player?prettyPrint=false"]
-        XCTAssertEqual(server.paths, playerPaths)
+        let visitorPath = "/fixture/youtubei/v1/visitor_id?prettyPrint=false"
+        let playerPath = "/fixture/youtubei/v1/player?prettyPrint=false"
+        XCTAssertEqual(server.paths, [visitorPath, playerPath])
         let live = try await client.videoMetadata(id: videoID)
         XCTAssertEqual(live.title, "Local")
-        XCTAssertEqual(server.paths, playerPaths + playerPaths + ["/fixture/watch?v=\(videoID)&hl=en"])
+        XCTAssertEqual(server.paths, [visitorPath, playerPath, playerPath, "/fixture/watch?v=\(videoID)&hl=en"])
     }
 
-    func testReplayChannelReadsWebHeaderWhenBrowseHasNoChannel() async throws {
-        let page = #"""
-        <script>var ytInitialData = {"header":{"pageHeaderRenderer":{"content":{"pageHeaderViewModel":{
+    func testReplayChannelReadsWebHeaderFromJSONOrHTML() async throws {
+        let data = #"""
+        {"header":{"pageHeaderRenderer":{"content":{"pageHeaderViewModel":{
           "title":{"dynamicTextViewModel":{"text":{"content":"Example"}}},
           "metadata":{"contentMetadataViewModel":{"metadataRows":[{"metadataParts":[
             {"text":{"content":"@example"}}, {"text":{"content":"42K subscribers"}}
           ]}]}}
-        }}}}};</script>
+        }}}}}
         """#
-        let channel = try await World().client.parseChannel(channelID: channelID, json: jsonData([:]), html: page)
-        XCTAssertEqual(channel.title, "Example")
-        XCTAssertEqual(channel.handle, "@example")
-        XCTAssertEqual(channel.subscriberLabel, "42K subscribers")
+        let client = World().client
+        let page = "<script>var ytInitialData = \(data);</script>"
+        let direct = try await client.parseChannel(channelID: channelID, json: Data(data.utf8))
+        let fallback = try await client.parseChannel(channelID: channelID, json: jsonData([:]), html: page)
+        XCTAssertEqual(direct.sources, ["web"])
+        XCTAssertEqual(fallback.sources, ["channel_page"])
+        for channel in [direct, fallback] {
+            XCTAssertEqual(channel.title, "Example")
+            XCTAssertEqual(channel.handle, "@example")
+            XCTAssertEqual(channel.subscriberLabel, "42K subscribers")
+        }
 
         let videosOnly = page.replacingOccurrences(of: "42K subscribers", with: "15 videos")
-        let withoutSubscribers = try await World().client.parseChannel(channelID: channelID, html: videosOnly)
+        let withoutSubscribers = try await client.parseChannel(channelID: channelID, html: videosOnly)
         XCTAssertNil(withoutSubscribers.subscriberLabel)
     }
 

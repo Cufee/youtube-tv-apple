@@ -10,8 +10,8 @@ let package = Package(
     targets: [
         .binaryTarget(
             name: "YouTubeTVCore",
-            url: "https://github.com/Cufee/youtube-tv-core/releases/download/v0.9.8/YouTubeTVCore-0.9.8.xcframework.zip",
-            checksum: "670b64d638941830e07cb7d3b6533f3e07fa5dee81882bbcdb5474b2639678c3"
+            url: "https://github.com/Cufee/youtube-tv-core/releases/download/v0.9.11/YouTubeTVCore-0.9.11.xcframework.zip",
+            checksum: "7132b9a59f040b84dec340cdf14317685bdfe44793399d4b59d09137bce9a8ef"
         ),
         .target(
             name: "YouTubeTVKit",

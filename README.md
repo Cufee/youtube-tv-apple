@@ -49,9 +49,9 @@ let related = details.relatedCards
 ```
 
 Swift passes `parts` and the supplied pages to Core. See the
-[Core README](https://github.com/Cufee/youtube-tv-core/blob/v0.9.8/core/README.md#L96-L127)
+[Core README](https://github.com/Cufee/youtube-tv-core/blob/v0.9.11/core/README.md#L192-L201)
 for source selection and fallback rules and the
-[C header](https://github.com/Cufee/youtube-tv-core/blob/v0.9.8/core/include/youtube_tv_core.h)
+[C header](https://github.com/Cufee/youtube-tv-core/blob/v0.9.11/core/include/youtube_tv_core.h)
 for the underlying entry points. During playback,
 `playback.metadata` reads the same player answer locally. Use `metadata?.storyboard` for expanded
 sheets and `metadata?.chapters` for sprite crops. A missing duration does not remove chapters.
@@ -74,8 +74,8 @@ let cards = try await client.parseCards(json: browseData) // also accepts search
 let avatar = cards.first?.ownerAvatar?.url
 ```
 
-Pass the TV browse response as `json:`. For a web `pageHeaderViewModel`, pass the channel
-page containing `ytInitialData` as `html:`. A matching browse result takes precedence.
+For `parseChannel`, pass a TV browse response or the web page's `ytInitialData` object as
+`json:`. Core checks the TV header first, then the web header, then the page in `html:`.
 
 Scripted clients can keep the original cards alongside their sections. Omit the card argument
 for an empty array. Both arrays are read-only outside the package.

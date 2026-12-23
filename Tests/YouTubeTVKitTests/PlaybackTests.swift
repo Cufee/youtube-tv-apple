@@ -350,8 +350,8 @@ final class PlaybackTests: XCTestCase {
         streaming["expiresInSeconds"] = "300"
         expiring["streamingData"] = streaming
         let server = try RustHTTPServer(
-            answers: [200, 200, 200, 200],
-            bodies: [visitor, expiring, visitor, expiring]
+            answers: [200, 200, 200],
+            bodies: [visitor, expiring, expiring]
         )
         defer { withExtendedLifetime(server) {} }
         let client = world.coreClient(server)
@@ -360,7 +360,12 @@ final class PlaybackTests: XCTestCase {
         world.clock.advance(200)
         _ = try await client.playback(videoID: "v1")
 
-        XCTAssertEqual(server.paths.count, 4)
+        XCTAssertEqual(server.paths.filter { $0.contains("player?") }.count, 2)
+        XCTAssertEqual(server.paths.filter { $0.contains("visitor_id") }.count, 1)
+        let request = try XCTUnwrap(server.bodies.last)
+        let context = try XCTUnwrap(request["context"] as? [String: Any])
+        let clientDetails = try XCTUnwrap(context["client"] as? [String: Any])
+        XCTAssertEqual(clientDetails["visitorData"] as? String, "Vis-From-YouTube")
     }
 
     /// Runs against YouTube itself only when YOUTUBETV_LIVE_TESTS is set.
