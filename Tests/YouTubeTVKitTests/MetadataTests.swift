@@ -54,13 +54,31 @@ final class MetadataTests: XCTestCase {
         XCTAssertEqual(server.paths, playerPaths + playerPaths + ["/fixture/watch?v=\(videoID)&hl=en"])
     }
 
+    func testReplayChannelReadsWebHeaderWhenBrowseHasNoChannel() async throws {
+        let page = #"""
+        <script>var ytInitialData = {"header":{"pageHeaderRenderer":{"content":{"pageHeaderViewModel":{
+          "title":{"dynamicTextViewModel":{"text":{"content":"Example"}}},
+          "metadata":{"contentMetadataViewModel":{"metadataRows":[{"metadataParts":[
+            {"text":{"content":"@example"}}, {"text":{"content":"42K subscribers"}}
+          ]}]}}
+        }}}}};</script>
+        """#
+        let channel = try await World().client.parseChannel(channelID: channelID, json: jsonData([:]), html: page)
+        XCTAssertEqual(channel.title, "Example")
+        XCTAssertEqual(channel.handle, "@example")
+        XCTAssertEqual(channel.subscriberLabel, "42K subscribers")
+    }
+
     func testReplayCardsKeepOwnerAndRendererSignals() async throws {
         let avatar = "https://example.invalid/owner"
         let contents: [[String: Any]] = [
             ["videoRenderer": [
                 "videoId": videoID, "viewCountText": ["simpleText": "1,124 watching"],
                 "channelThumbnailSupportedRenderers": ["channelThumbnailWithLinkRenderer": [
-                    "thumbnail": ["thumbnails": [["url": avatar, "width": 68, "height": 68]]],
+                    "thumbnail": ["thumbnails": [
+                        ["url": "https:///missing.png", "width": 144, "height": 144],
+                        ["url": avatar, "width": 68, "height": 68],
+                    ]],
                     "navigationEndpoint": ["browseEndpoint": ["browseId": channelID]],
                 ]],
             ]],
