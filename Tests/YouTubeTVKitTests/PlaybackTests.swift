@@ -65,6 +65,16 @@ final class PlaybackTests: XCTestCase {
         XCTAssertTrue(world.transport.requests(method: "GET", path: "/tv").isEmpty)
     }
 
+    func testPlaybackRejectsAnAnswerForAnotherVideo() async throws {
+        let world = World()
+        let server = try RustHTTPServer(answers: [200, 200], bodies: [visitor, player])
+        defer { withExtendedLifetime(server) {} }
+        let client = world.coreClient(server)
+        await assertFails(with: .invalidResponse) {
+            _ = try await client.playback(videoID: "v2")
+        }
+    }
+
     func testAnonymousPlayerRenewsARefusedVisitor() async throws {
         let world = World()
         let refusal = ["playabilityStatus": ["status": "LOGIN_REQUIRED", "reason": "Sign in to confirm you're not a bot"]]
@@ -97,7 +107,7 @@ final class PlaybackTests: XCTestCase {
         }
         let client = world.coreClient(server, environment: environment)
 
-        let playback = try await client.playback(videoID: "v1")
+        let playback = try await client.playback(videoID: "aaaaaaaaaa1")
 
         let site = "http://127.0.0.1:\(server.port)"
         XCTAssertEqual(world.transport.requests.prefix(2).compactMap { $0.url?.absoluteString }, [
@@ -127,7 +137,7 @@ final class PlaybackTests: XCTestCase {
         let server = try RustHTTPServer(answers: [401, 200], bodies: [[:], authenticatedPlayer])
         defer { withExtendedLifetime(server) {} }
 
-        _ = try await world.coreClient(server).playback(videoID: "v1")
+        _ = try await world.coreClient(server).playback(videoID: "aaaaaaaaaa1")
 
         XCTAssertEqual(world.store.loadSession(accountID: "page:jane")?.accessToken, "Access-2")
         XCTAssertEqual(server.authorizations, ["Bearer Access-1", "Bearer Access-2"])

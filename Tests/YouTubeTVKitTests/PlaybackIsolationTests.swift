@@ -143,7 +143,7 @@ final class PlaybackIsolationTests: XCTestCase {
         let client = world.coreClient(server, environment: environment)
         try await client.selectAccount(jane)
 
-        let oldTask = Task { try await client.playback(videoID: "v1") }
+        let oldTask = Task { try await client.playback(videoID: "aaaaaaaaaa1") }
         XCTAssertEqual(solverStarted.wait(timeout: .now() + 5), .success)
         try await client.selectAccount(john)
         releaseSolver.set()
@@ -157,7 +157,7 @@ final class PlaybackIsolationTests: XCTestCase {
                 ]],
             ])
         }
-        let tracking = try await client.watchTracking(videoID: "v1", accountID: "page:john")
+        let tracking = try await client.watchTracking(videoID: "aaaaaaaaaa1", accountID: "page:john")
         XCTAssertEqual(tracking?.eventID, "John")
         XCTAssertEqual(tracking?.accountTurn, 2)
         XCTAssertEqual(world.transport.requests(path: "youtubei/v1/player").count, 1)

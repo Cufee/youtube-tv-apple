@@ -85,6 +85,23 @@ final class MetadataTests: XCTestCase {
         XCTAssertNil(withoutSubscribers.subscriberLabel)
     }
 
+    func testReplaySeparatesSubscriberAndUploadCountsAtTheIcon() async throws {
+        let data = #"""
+        {"header":{"pageHeaderRenderer":{"content":{"pageHeaderViewModel":{
+          "title":{"dynamicTextViewModel":{"text":{"content":"Example"}}},
+          "metadata":{"contentMetadataViewModel":{"metadataRows":[{"metadataParts":[{
+            "text":{"content":"10.1M126K","attachmentRuns":[{"startIndex":5,"length":0}]},
+            "accessibilityLabel":"10.1 million subscribers, 126K videos"
+          }]}]}}
+        }}}}}
+        """#
+        let client = World().client
+        let direct = try await client.parseChannel(channelID: channelID, json: Data(data.utf8))
+        let page = try await client.parseChannel(channelID: channelID, html: "<script>var ytInitialData = \(data);</script>")
+        XCTAssertEqual(direct.subscriberLabel, "10.1M subscribers")
+        XCTAssertEqual(page.subscriberLabel, direct.subscriberLabel)
+    }
+
     func testReplayCardsKeepOwnerAndRendererSignals() async throws {
         let avatar = "https://example.invalid/owner"
         let contents: [[String: Any]] = [
