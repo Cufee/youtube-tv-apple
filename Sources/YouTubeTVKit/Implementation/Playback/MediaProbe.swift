@@ -6,6 +6,15 @@ struct MediaProbeResult: Decodable, Sendable {
     let attempts: Int
 }
 
+extension YouTubeTVPlayback {
+    var hasPlayableSource: Bool {
+        if playableAsset != nil { return true }
+        guard let url = directAssetURL else { return false }
+        if url.isFileURL { return FileManager.default.fileExists(atPath: url.path) }
+        return ["https", "http"].contains(url.scheme?.lowercased()) && url.host?.isEmpty == false
+    }
+}
+
 extension RustCore {
     static func probe(_ playback: YouTubeTVPlayback) async throws -> MediaProbeResult {
         var input: [String: Any] = [

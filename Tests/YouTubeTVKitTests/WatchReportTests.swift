@@ -48,8 +48,6 @@ final class WatchReportTests: XCTestCase {
     func testPlaybackCarriesTheTrackingOfTheAnswerThatServedIt() async throws {
         let world = World()
         world.seed(expiresIn: 48 * 3600)
-        world.transport.stub("GET", path: "/tv") { _ in Data(#"<html><script src="/s/player/abc12345/tv-player-ias.vflset/tv-player-ias.js"></script></html>"#.utf8) }
-        world.transport.stub("GET", path: "tv-player-ias.vflset/tv-player-ias.js") { _ in Data("signatureTimestamp:20788".utf8) }
         let answer: [String: Any] = [
             "playabilityStatus": ["status": "OK"],
             "videoDetails": ["videoId": "aaaaaaaaaa1", "title": "A video", "lengthSeconds": "200"],
@@ -58,7 +56,7 @@ final class WatchReportTests: XCTestCase {
                 "baseUrl": "https://s.youtube.com/api/stats/watchtime?ei=Event-1&vm=Monitor-1&of=Origin-1",
             ]],
         ]
-        let server = try RustHTTPServer(answers: [200], bodies: [answer])
+        let server = try RustHTTPServer(answers: [200], bodies: [answer], gatedPlayback: true)
         defer { withExtendedLifetime(server) {} }
         let client = world.coreClient(server)
 

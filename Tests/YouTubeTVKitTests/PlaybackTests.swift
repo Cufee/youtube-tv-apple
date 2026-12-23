@@ -91,6 +91,26 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(server.paths.filter { $0.contains("player?") }.count, 2)
     }
 
+    func testPublicPlaybackWithAnExpiredSessionSkipsRenewalScriptAndProbe() async throws {
+        let world = World()
+        world.seed(expiresIn: -1)
+        let server = try RustHTTPServer(answers: [200, 200], bodies: [visitor, player])
+        defer { withExtendedLifetime(server) {} }
+        var environment = world.environment()
+        environment.probe = { _ in
+            XCTFail("The player opens public media directly")
+            throw YouTubeTVError.streamsUnavailable
+        }
+        let client = world.coreClient(server, environment: environment)
+        let playback = try await client.playback(videoID: "v1")
+        let repeated = try await client.playback(videoID: "v1")
+        XCTAssertEqual(repeated, playback)
+        XCTAssertNil(playback.authorizedAccountID)
+        XCTAssertNil(playback.watchTracking)
+        XCTAssertEqual(server.authorizations, [nil, nil])
+        XCTAssertTrue(world.transport.requests.isEmpty)
+    }
+
     func testAuthenticatedPlaybackUsesTheCredentialAndSolvesStreamChallenges() async throws {
         let world = World()
         world.seed(expiresIn: 48 * 3600)
@@ -99,7 +119,7 @@ final class PlaybackTests: XCTestCase {
         authenticatedPlayer["playbackTracking"] = ["videostatsWatchtimeUrl": [
             "baseUrl": "https://s.youtube.com/api/stats/watchtime?ei=Event-1&vm=Monitor-1&of=Origin-1",
         ]]
-        let server = try RustHTTPServer(answers: [200], bodies: [authenticatedPlayer])
+        let server = try RustHTTPServer(answers: [200], bodies: [authenticatedPlayer], gatedPlayback: true)
         defer { withExtendedLifetime(server) {} }
         var environment = world.environment()
         environment.solveNSig = { challenges, _ in
@@ -116,8 +136,8 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(playback.formats.map(\.id), ["140", "18", "137"])
         XCTAssertEqual(playback.authorizedAccountID, "page:jane")
         XCTAssertTrue(playback.formats.contains { $0.url.absoluteString.contains("n=solved") })
-        XCTAssertEqual(server.authorizations, ["Bearer Access-1"])
-        let request = try XCTUnwrap(server.bodies.first)
+        XCTAssertEqual(server.authorizations.compactMap { $0 }, ["Bearer Access-1"])
+        let request = try XCTUnwrap(server.bodies.last)
         let context = try XCTUnwrap(request["context"] as? [String: Any])
         let clientDetails = try XCTUnwrap(context["client"] as? [String: Any])
         XCTAssertEqual(clientDetails["clientName"] as? String, "TVHTML5")
@@ -128,19 +148,20 @@ final class PlaybackTests: XCTestCase {
 
     func testExpiredCredentialIsRenewedAndRetried() async throws {
         let world = World()
-        world.seed(expiresIn: 48 * 3600)
+        world.seed(expiresIn: -1)
         stubTVApp(in: world)
         world.transport.stub(path: "o/oauth2/token") { _ in jsonData([
             "access_token": "Access-2", "refresh_token": "Refresh-2", "expires_in": 3600,
         ]) }
         let authenticatedPlayer = try JSONSerialization.jsonObject(with: fixture("player_ok")) as! [String: Any]
-        let server = try RustHTTPServer(answers: [401, 200], bodies: [[:], authenticatedPlayer])
+        let server = try RustHTTPServer(answers: [401, 200], bodies: [[:], authenticatedPlayer], gatedPlayback: true)
         defer { withExtendedLifetime(server) {} }
 
         _ = try await world.coreClient(server).playback(videoID: "aaaaaaaaaa1")
 
         XCTAssertEqual(world.store.loadSession(accountID: "page:jane")?.accessToken, "Access-2")
-        XCTAssertEqual(server.authorizations, ["Bearer Access-1", "Bearer Access-2"])
+        XCTAssertEqual(server.authorizations.compactMap { $0 }, ["Bearer Access-1", "Bearer Access-2"])
+        XCTAssertEqual(world.transport.requests(path: "o/oauth2/token").count, 1)
     }
 
     func testFailedPrepareCanBeRetriedAfterRecovery() async throws {
@@ -221,16 +242,14 @@ final class PlaybackTests: XCTestCase {
     func testRejectedMediaIsNotReturned() async throws {
         let world = World()
         world.seed()
-        stubTVApp(in: world)
         let media = try RustHTTPServer(answers: [404])
         defer { withExtendedLifetime(media) {} }
         var answer = player
         var streaming = try XCTUnwrap(answer["streamingData"] as? [String: Any])
         streaming["hlsManifestUrl"] = "http://127.0.0.1:\(media.port)/master.m3u8"
         answer["streamingData"] = streaming
-        var first = player
-        first["streamingData"] = ["formats": [["signatureCipher": "test"]]]
-        let server = try RustHTTPServer(answers: [200, 200, 200], bodies: [first, visitor, answer])
+        answer.removeValue(forKey: "playbackTracking")
+        let server = try RustHTTPServer(answers: [200], bodies: [answer], gatedPlayback: true)
         defer { withExtendedLifetime(server) {} }
 
         var environment = world.environment()
@@ -249,7 +268,7 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(failure.httpStatus, 404)
         XCTAssertNil(failure.coreCode)
         XCTAssertEqual(failure.playability, .ok)
-        XCTAssertEqual(failure.authenticated, false)
+        XCTAssertEqual(failure.authenticated, true)
         XCTAssertEqual(failure.hasHLS, true)
         XCTAssertEqual(failure.formatCount, 1)
         XCTAssertEqual(failure.directCount, 1)
@@ -259,7 +278,8 @@ final class PlaybackTests: XCTestCase {
 
     func testTransportFailureIsReportedToEachCallerOfOneProbe() async throws {
         let world = World()
-        let server = try RustHTTPServer(answers: [200, 200], bodies: [visitor, player])
+        world.seed()
+        let server = try RustHTTPServer(answers: [200], bodies: [player], gatedPlayback: true)
         defer { withExtendedLifetime(server) {} }
         let (callers, arrivals) = AsyncStream<Int>.makeStream()
         var environment = world.environment()
@@ -286,7 +306,7 @@ final class PlaybackTests: XCTestCase {
         async let second: Void = attempt(2, on: client)
         _ = await (first, second)
         XCTAssertEqual(calls.withLock { $0.sorted() }, [1, 2])
-        XCTAssertEqual(server.paths.count, 2)
+        XCTAssertEqual(server.authorizations.compactMap { $0 }.count, 1)
     }
 
     func testAudioAloneReportsNoPlayableStreamWithoutARejection() async throws {
@@ -371,7 +391,7 @@ final class PlaybackTests: XCTestCase {
 
         let playback = try await client.playback(videoID: "v1")
 
-        XCTAssertEqual(media.paths, ["/progressive.mp4"])
+        XCTAssertTrue(media.paths.isEmpty)
         XCTAssertNil(playback.hlsManifest)
         XCTAssertEqual(playback.formats.map(\.id), ["18"])
     }

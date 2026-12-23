@@ -139,11 +139,8 @@ public protocol YouTubeTVClient: Sendable {
     /// A video's HLS manifest, the streams that can be played directly, and its captions.
     /// Works signed in and signed out.
     ///
-    /// The manifest, when there is one, and otherwise the best stream with both picture and
-    /// sound are checked to be served by YouTube before they are returned.
-    ///
-    /// The portable player API resolves the streams with an optional account credential. An HLS
-    /// manifest is preferred, and the returned media is checked to be served before it is returned.
+    /// Public streams are returned without a media request. When Core needs the account,
+    /// the client checks that the selected media is being served before returning it.
     func playback(videoID: YouTubeTVVideo.ID) async throws -> YouTubeTVPlayback
 
     /// Reports the terminal failure to this caller before rethrowing the original error.
@@ -982,13 +979,15 @@ extension YouTubeTVPlayableAsset {
 }
 
 extension YouTubeTVPlayback {
+    var directAssetURL: URL? {
+        if hlsManifest?.url.scheme == "yttv-hls" { return nil }
+        return hlsManifest?.url ?? formats.last(where: { $0.content == .progressive })?.url
+    }
+
     /// A ready AVFoundation asset. Throws when the playback has no directly playable stream.
     public func makeAVAsset() throws -> AVURLAsset {
         if let playableAsset { return playableAsset.makeAVAsset() }
-        if hlsManifest?.url.scheme == "yttv-hls" { throw YouTubeTVError.streamsUnavailable }
-        guard let url = hlsManifest?.url ?? formats.last(where: { $0.content == .progressive })?.url else {
-            throw YouTubeTVError.streamsUnavailable
-        }
+        guard let url = directAssetURL else { throw YouTubeTVError.streamsUnavailable }
         return AVURLAsset(url: url, options: requestHeaders.isEmpty ? nil : [
             "AVURLAssetHTTPHeaderFieldsKey": requestHeaders,
         ])

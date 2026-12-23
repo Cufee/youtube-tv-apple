@@ -10,14 +10,11 @@ private final class TestFlag: @unchecked Sendable {
 }
 
 final class PlaybackIsolationTests: XCTestCase {
-    private func player(videoID: String, event: String, ciphered: Bool = false) -> [String: Any] {
-        var streaming: [String: Any] = [
+    private func player(videoID: String, event: String) -> [String: Any] {
+        let streaming: [String: Any] = [
             "expiresInSeconds": "21540",
             "hlsManifestUrl": World.manifestURL,
         ]
-        if ciphered {
-            streaming = ["adaptiveFormats": [["itag": 137, "signatureCipher": "cipher"]]]
-        }
         return [
             "playabilityStatus": ["status": "OK"],
             "videoDetails": ["videoId": videoID, "lengthSeconds": "200"],
@@ -41,10 +38,10 @@ final class PlaybackIsolationTests: XCTestCase {
         let world = World()
         world.seed(accountID: "page:jane", name: "Jane", accessToken: "Jane-Access")
         world.seed(accountID: "page:john", name: "John", accessToken: "John-Access", active: false)
-        stubTVApp(in: world)
         let server = try RustHTTPServer(
             answers: [200, 200],
-            bodies: [player(videoID: "v1", event: "Jane"), player(videoID: "v1", event: "John")]
+            bodies: [player(videoID: "v1", event: "Jane"), player(videoID: "v1", event: "John")],
+            gatedPlayback: true
         )
         defer { withExtendedLifetime(server) {} }
         let jane = YouTubeTVAccount(id: "page:jane", name: "Jane")
@@ -76,23 +73,16 @@ final class PlaybackIsolationTests: XCTestCase {
         // A third call uses the new account's cache and needs no third server answer.
         let cached = try await client.playback(videoID: "v1")
         XCTAssertEqual(cached.authorizedAccountID, "page:john")
-        XCTAssertEqual(server.authorizations, ["Bearer Jane-Access", "Bearer John-Access"])
+        XCTAssertEqual(server.authorizations.compactMap { $0 }, ["Bearer Jane-Access", "Bearer John-Access"])
     }
 
-    func testAnonymousFallbackIsNotRememberedAsAccountTracking() async throws {
+    func testAnonymousPlaybackIsNotRememberedAsAccountTracking() async throws {
         let world = World()
         world.seed()
         let jane = YouTubeTVAccount(id: "page:jane", name: "Jane")
         stubTVApp(in: world)
         let visitor = ["responseContext": ["visitorData": "anonymous-visitor"]]
-        let server = try RustHTTPServer(
-            answers: [200, 200, 200],
-            bodies: [
-                player(videoID: "v1", event: "Anonymous", ciphered: true),
-                visitor,
-                player(videoID: "v1", event: "Anonymous"),
-            ]
-        )
+        let server = try RustHTTPServer(answers: [200, 200], bodies: [visitor, player(videoID: "v1", event: "Anonymous")])
         defer { withExtendedLifetime(server) {} }
         let client = world.coreClient(server)
         try await client.selectAccount(jane)
@@ -127,7 +117,7 @@ final class PlaybackIsolationTests: XCTestCase {
         solverPlayer["playbackTracking"] = ["videostatsWatchtimeUrl": [
             "baseUrl": "https://s.youtube.com/api/stats/watchtime?ei=Jane&vm=Monitor&of=Origin",
         ]]
-        let server = try RustHTTPServer(answers: [200], bodies: [solverPlayer])
+        let server = try RustHTTPServer(answers: [200], bodies: [solverPlayer], gatedPlayback: true)
         defer { withExtendedLifetime(server) {} }
         var environment = world.environment()
         let solverStarted = DispatchSemaphore(value: 0)
@@ -166,10 +156,10 @@ final class PlaybackIsolationTests: XCTestCase {
         let world = World()
         world.seed()
         let jane = YouTubeTVAccount(id: "page:jane", name: "Jane")
-        stubTVApp(in: world)
         let server = try RustHTTPServer(
             answers: [200, 204],
-            bodies: [player(videoID: "v1", event: "Account"), [:]]
+            bodies: [player(videoID: "v1", event: "Account"), [:]],
+            gatedPlayback: true
         )
         defer { withExtendedLifetime(server) {} }
         let client = world.coreClient(server)
@@ -185,7 +175,6 @@ final class PlaybackIsolationTests: XCTestCase {
             kind: .started(atSeconds: 0)
         ), accountID: "page:jane")
 
-        XCTAssertEqual(server.paths.count, 2)
-        XCTAssertTrue(server.paths[1].hasPrefix("/api/stats/playback?"))
+        XCTAssertEqual(server.paths.filter { $0.hasPrefix("/api/stats/playback?") }.count, 1)
     }
 }

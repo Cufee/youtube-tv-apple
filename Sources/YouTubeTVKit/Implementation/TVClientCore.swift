@@ -531,7 +531,7 @@ actor TVClientCore: YouTubeTVClient {
         do {
             guard accountTurn == turn else { throw YouTubeTVError.notSignedIn }
             let accountID = store.loadActiveAccountID()
-            let session = try? await signedInSession()
+            let session = accountID.flatMap { store.loadSession(accountID: $0) }
             let playback = try await rustPlayback(
                 videoID: videoID,
                 session: session,
@@ -541,6 +541,11 @@ actor TVClientCore: YouTubeTVClient {
             )
             note("core", playback)
             guard accountTurn == turn else { throw YouTubeTVError.notSignedIn }
+            // The account route can require a probe even when no watch tracking was issued.
+            if report.authenticated == false {
+                guard playback.hasPlayableSource else { throw YouTubeTVError.streamsUnavailable }
+                return playback
+            }
             report.stage = .mediaProbe
             let result = try await probe(playback)
             diagnostic?("media probe: served=\(result.served) attempts=\(result.attempts)")
@@ -593,26 +598,23 @@ actor TVClientCore: YouTubeTVClient {
         accountID: String?,
         turn: Int,
         report: inout YouTubeTVPlaybackFailure,
-        retriesWithFreshTimestamp: Bool = true,
         retriesWithRenewedSession: Bool = true
     ) async throws -> YouTubeTVPlayback {
         report = YouTubeTVPlaybackFailure()
-        var playerScript: String?
         var request: [String: Any] = [
             "type": "player",
             "video_id": videoID,
             "visitor_data": visitorData ?? "",
             "html5_preference": "HTML5_PREF_WANTS",
+            "config": coreConfig,
         ]
         if let session {
             request["credential"] = coreCredential(session)
-            request["signature_timestamp"] = try await downgradedSignatureTimestamp()
-            playerScript = try await downgradedPlayerScript()
         }
-        request["config"] = coreConfig
         do {
             report.stage = .player
             let data = try await RustCore.player(try JSONSerialization.data(withJSONObject: request))
+            guard accountTurn == turn else { throw YouTubeTVError.notSignedIn }
             let json = try RustCore.object(from: data) { code, status in
                 report.coreCode = code
                 report.httpStatus = status
@@ -626,18 +628,19 @@ actor TVClientCore: YouTubeTVClient {
             }
 
             let challenges = PlayerParser.nParameters(in: json)
-            if playerScript == nil, !challenges.isEmpty || !PlayerParser.signatureChallenges(in: json).isEmpty {
+            var playerScript = ""
+            if !challenges.isEmpty || !PlayerParser.signatureChallenges(in: json).isEmpty {
                 playerScript = try await downgradedPlayerScript()
             }
-            let solved = challenges.isEmpty ? [:] : try await solveNSig(challenges, playerScript ?? "")
+            let solved = challenges.isEmpty ? [:] : try await solveNSig(challenges, playerScript)
             let missing = challenges.filter { solved[$0]?.isEmpty != false }
             guard missing.isEmpty else {
                 throw YouTubeTVError.playbackSolverFailed(
                     "The player script did not solve \(missing.count) stream challenge(s)."
                 )
             }
-            let solvedSignatures = try await signatureSolutions(in: json, playerScript: playerScript ?? "")
-            let authenticated = json["authenticated"].bool == true
+            let solvedSignatures = try await signatureSolutions(in: json, playerScript: playerScript)
+            let authenticated = report.authenticated == true
             // An unavailable optional enrichment must not prevent otherwise valid playback.
             let metadata = try? await RustCore.playbackMetadata(
                 JSON.parserRequest("parse_player", json: json, fields: ["video_id": videoID])
@@ -671,31 +674,19 @@ actor TVClientCore: YouTubeTVClient {
             }
             return playback
         } catch PlayerError.staleSignatureTimestamp {
-            guard session != nil else { throw PlayerError.staleSignatureTimestamp }
-            guard retriesWithFreshTimestamp else { throw Self.playerReloadRequested }
-            downgradedSignatureTimestamp = nil
-            downgradedPlayerScript = nil
-            return try await rustPlayback(
-                videoID: videoID,
-                session: session,
-                accountID: accountID,
-                turn: turn,
-                report: &report,
-                retriesWithFreshTimestamp: false,
-                retriesWithRenewedSession: retriesWithRenewedSession
-            )
-        } catch YouTubeTVError.requestFailed(let statusCode, _) where statusCode == 401 && retriesWithRenewedSession {
-            guard session != nil, let accountID, store.loadActiveAccountID() == accountID else {
-                throw YouTubeTVError.notSignedIn
-            }
+            throw Self.playerReloadRequested
+        } catch YouTubeTVError.requestFailed(401, _) where report.coreCode == .authRequired && retriesWithRenewedSession {
+            guard let accountID else { throw YouTubeTVError.notSignedIn }
+            try requireInUse(accountID, inTurn: turn)
             report = YouTubeTVPlaybackFailure()
+            let renewed = try await renewSession(accountID: accountID)
+            try requireInUse(accountID, inTurn: turn)
             return try await rustPlayback(
                 videoID: videoID,
-                session: renewSession(accountID: accountID),
+                session: renewed,
                 accountID: accountID,
                 turn: turn,
                 report: &report,
-                retriesWithFreshTimestamp: retriesWithFreshTimestamp,
                 retriesWithRenewedSession: false
             )
         } catch YouTubeTVError.streamsUnavailable {

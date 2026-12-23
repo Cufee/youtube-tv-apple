@@ -7,7 +7,7 @@ final class RustHTTPServer: @unchecked Sendable {
     private let directory: URL
     let port: UInt16
 
-    init(answers: [Int], bodies: [[String: Any]]? = nil) throws {
+    init(answers: [Int], bodies: [[String: Any]]? = nil, gatedPlayback: Bool = false) throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let records = directory.appendingPathComponent("requests.jsonl")
@@ -27,6 +27,7 @@ final class RustHTTPServer: @unchecked Sendable {
         let script = #"""
         import socket, json, sys
         records, answers, bodies = sys.argv[1], json.loads(sys.argv[2]), json.loads(sys.argv[3])
+        gated = sys.argv[4] == 'true'
         def record(value):
             with open(records, 'a') as file:
                 file.write(json.dumps(value) + '\n')
@@ -34,7 +35,8 @@ final class RustHTTPServer: @unchecked Sendable {
         s.bind(('127.0.0.1', 0))
         s.listen()
         print(s.getsockname()[1], flush=True)
-        for status, body_answer in zip(answers, bodies):
+        pending = list(zip(answers, bodies))
+        while pending:
             connection, _ = s.accept()
             request = b''
             while b'\r\n\r\n' not in request:
@@ -47,7 +49,19 @@ final class RustHTTPServer: @unchecked Sendable {
             lines = request.splitlines()
             authorization = next((line.split(':', 1)[1].strip() for line in lines if line.lower().startswith('authorization:')), None)
             page_id = next((line.split(':', 1)[1].strip() for line in lines if line.lower().startswith('x-goog-pageid:')), None)
-            record({'authorization': authorization, 'page_id': page_id, 'path': lines[0].split(' ')[1], 'body': lines[-1]})
+            path = lines[0].split(' ')[1]
+            record({'authorization': authorization, 'page_id': page_id, 'path': path, 'body': lines[-1]})
+            # The number of visitor and script requests depends on Core's caches.
+            if gated and not authorization and path.startswith('/youtubei/v1/visitor_id'):
+                status, body_answer = 200, {'responseContext': {'visitorData': 'anonymous-visitor'}}
+            elif gated and not authorization and path.startswith('/youtubei/v1/player?'):
+                status, body_answer = 200, {'playabilityStatus': {'status': 'LOGIN_REQUIRED'}}
+            elif gated and path == '/tv':
+                status, body_answer = 200, {'page': '/s/player/abc12345/'}
+            elif gated and path.startswith('/s/player/'):
+                status, body_answer = 200, {'script': 'var s={signatureTimestamp:20788};'}
+            else:
+                status, body_answer = pending.pop(0)
             payload = json.dumps(body_answer).encode() if status == 200 or body_answer else b''
             connection.sendall(('HTTP/1.1 %d OK\r\nContent-Length: %d\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n' % (status, len(payload))).encode() + payload)
             connection.close()
@@ -58,7 +72,7 @@ final class RustHTTPServer: @unchecked Sendable {
         let answersJSON = try String(data: JSONSerialization.data(withJSONObject: answers), encoding: .utf8).unwrap()
         process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        process.arguments = ["-c", script, records.path, answersJSON, bodiesJSON]
+        process.arguments = ["-c", script, records.path, answersJSON, bodiesJSON, String(gatedPlayback)]
         let output = Pipe()
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice

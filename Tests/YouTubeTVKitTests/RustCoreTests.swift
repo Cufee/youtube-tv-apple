@@ -90,6 +90,9 @@ final class RustCoreTests: XCTestCase {
 
         let playback = try await client.playback(videoID: "v1")
 
+        XCTAssertTrue(media.paths.isEmpty)
+        let probe = try await RustCore.probe(playback)
+        XCTAssertTrue(probe.served)
         XCTAssertEqual(media.paths, ["/video", "/video"])
         XCTAssertEqual(playback.hlsManifest?.url.scheme, "yttv-hls")
         XCTAssertEqual(playback.hlsManifest?.maxHeight, 1080)
@@ -126,6 +129,9 @@ final class RustCoreTests: XCTestCase {
             let playback = try await World().coreClient(server, environment: .live).playback(videoID: "v1")
             XCTAssertNil(playback.hlsManifest)
             XCTAssertNil(playback.playableAsset)
+            XCTAssertTrue(media.paths.isEmpty)
+            let probe = try await RustCore.probe(playback)
+            XCTAssertTrue(probe.served)
             XCTAssertEqual(media.paths, ["/progressive"])
         }
     }
