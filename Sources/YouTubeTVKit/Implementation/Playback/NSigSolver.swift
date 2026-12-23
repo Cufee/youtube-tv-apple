@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import JavaScriptCore
 
@@ -24,7 +25,12 @@ enum NSigSolver {
     /// Build the extractor before the first account video is requested. No media
     /// challenge, account information or playback request is needed to do this.
     static func prepare(_ playerScript: String) async {
-        _ = try? await run([], playerScript: playerScript, kind: .n)
+        await withCheckedContinuation { continuation in
+            queue.async {
+                try? runtime.prepare(playerScript, cache: .live)
+                continuation.resume()
+            }
+        }
     }
 
     private static func run(
@@ -47,15 +53,35 @@ enum NSigSolver {
 
 private final class NSigRuntime: @unchecked Sendable {
     private var context: JSContext?
+    private var resources = Data()
     private var preprocessed: (script: String, code: String)?
     private var failure: String?
+
+    /// Only the empty, public preparation may read or populate the persistent cache.
+    /// Exercise restored code with that same empty input before using it for a video.
+    func prepare(_ script: String, cache: PreparedPlayerCache?) throws {
+        guard preprocessed?.script != script else { return }
+        _ = try makeContext()
+        if let restored = cache?.load(source: script, resources: resources) {
+            preprocessed = (script, restored)
+            do {
+                _ = try solve([], playerScript: script, kind: .n)
+                return
+            } catch {
+                preprocessed = nil
+            }
+        }
+        _ = try solve([], playerScript: script, kind: .n)
+        if let prepared = preprocessed, prepared.script == script {
+            cache?.save(prepared.code, source: script, resources: resources)
+        }
+    }
 
     func solve(
         _ challenges: [String],
         playerScript: String,
         kind: NSigSolver.ChallengeKind
     ) throws -> [String: String] {
-        if challenges.isEmpty && preprocessed?.script == playerScript { return [:] }
         let context = try makeContext()
         context.setObject(playerScript, forKeyedSubscript: "ytPlayerSource" as NSString)
         let challengesData = try JSONSerialization.data(withJSONObject: challenges)
@@ -109,17 +135,20 @@ private final class NSigRuntime: @unchecked Sendable {
         context.exceptionHandler = { [weak self] _, exception in
             self?.failure = exception?.toString()
         }
+        var fingerprints = Data()
         for name in ["polyfill", "meriyah-6.1.4.min", "astring-1.9.0.min", "yt.solver.core"] {
             guard let url = Bundle.module.url(forResource: name, withExtension: "js", subdirectory: "NSig"),
                   let source = try? String(contentsOf: url, encoding: .utf8) else {
                 throw YouTubeTVError.playbackSolverFailed("The n-parameter solver is missing.")
             }
+            fingerprints.append(contentsOf: SHA256.hash(data: Data(source.utf8)))
             failure = nil
             context.evaluateScript(source)
             if let failure {
                 throw YouTubeTVError.playbackSolverFailed("The n-parameter solver failed: \(failure)")
             }
         }
+        resources = fingerprints
         self.context = context
         return context
     }

@@ -70,12 +70,12 @@ final class InMemorySessionStore: SessionStore, @unchecked Sendable {
 /// Keeps accounts and sessions in the Keychain. Each record is a generic password in the
 /// client's service, readable after first unlock and never copied to another device.
 struct KeychainSessionStore: SessionStore {
-    private let service: String
+    private let records: KeychainRecords
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
     init(service: String) {
-        self.service = service
+        records = KeychainRecords(service: service)
     }
 
     func loadAccounts() -> [YouTubeTVAccount] {
@@ -87,16 +87,16 @@ struct KeychainSessionStore: SessionStore {
     }
 
     func loadActiveAccountID() -> String? {
-        guard let data = read(account: "active_account_id") else { return nil }
+        guard let data = records.read(account: "active_account_id") else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
     func saveActiveAccountID(_ accountID: String?) -> Bool {
         guard let accountID else {
-            delete(account: "active_account_id")
+            records.delete(account: "active_account_id")
             return true
         }
-        return set(Data(accountID.utf8), account: "active_account_id")
+        return records.set(Data(accountID.utf8), account: "active_account_id")
     }
 
     func loadSession(accountID: String) -> StoredSession? {
@@ -108,22 +108,26 @@ struct KeychainSessionStore: SessionStore {
     }
 
     func deleteSession(accountID: String) {
-        delete(account: "session::\(accountID)")
+        records.delete(account: "session::\(accountID)")
     }
 
     // MARK: - Records
 
     private func write<T: Encodable>(_ value: T, account: String) -> Bool {
         guard let data = try? encoder.encode(value) else { return false }
-        return set(data, account: account)
+        return records.set(data, account: account)
     }
 
     private func decode<T: Decodable>(_ type: T.Type, account: String) -> T? {
-        guard let data = read(account: account) else { return nil }
+        guard let data = records.read(account: account) else { return nil }
         return try? decoder.decode(type, from: data)
     }
+}
 
-    private func set(_ data: Data, account: String) -> Bool {
+struct KeychainRecords: Sendable {
+    let service: String
+
+    func set(_ data: Data, account: String) -> Bool {
         let query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
             kSecAttrService: service,
@@ -141,7 +145,7 @@ struct KeychainSessionStore: SessionStore {
         return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
     }
 
-    private func read(account: String) -> Data? {
+    func read(account: String) -> Data? {
         let query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
             kSecAttrService: service,
@@ -155,7 +159,7 @@ struct KeychainSessionStore: SessionStore {
         return result as? Data
     }
 
-    private func delete(account: String) {
+    func delete(account: String) {
         let query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
             kSecAttrService: service,
