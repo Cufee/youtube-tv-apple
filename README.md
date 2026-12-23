@@ -19,7 +19,7 @@ It contains no consumer UI or application policy. Portable protocol code lives i
 ## Installation
 
 Add `https://github.com/Cufee/youtube-tv-apple.git` in Xcode and link the `YouTubeTVKit` product.
-For SwiftPM, add `.package(url: "https://github.com/Cufee/youtube-tv-apple.git", from: "0.6.14")`
+For SwiftPM, add `.package(url: "https://github.com/Cufee/youtube-tv-apple.git", from: "0.6.15")`
 and `.product(name: "YouTubeTVKit", package: "youtube-tv-apple")` to your target's dependencies.
 
 ```swift
@@ -65,9 +65,9 @@ means the last page. `home.page`
 and the legacy `home.uploadCards` include curated Home shelves and recommendations.
 
 Swift passes `parts` and the supplied pages to Core. See the
-[Core README](https://github.com/Cufee/youtube-tv-core/blob/v0.10.7/core/README.md#control-api)
+[Core README](https://github.com/Cufee/youtube-tv-core/blob/v0.10.9/core/README.md#control-api)
 for source selection and fallback rules and the
-[C header](https://github.com/Cufee/youtube-tv-core/blob/v0.10.7/core/include/youtube_tv_core.h)
+[C header](https://github.com/Cufee/youtube-tv-core/blob/v0.10.9/core/include/youtube_tv_core.h)
 for the underlying entry points. During playback,
 `playback.metadata` reads the same player answer locally. Use `metadata?.storyboard` for expanded
 sheets and `metadata?.chapters` for sprite crops. A missing duration does not remove chapters.
