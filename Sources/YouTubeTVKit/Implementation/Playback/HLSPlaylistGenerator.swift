@@ -151,7 +151,7 @@ enum HLSPlaylistGenerator {
         guard let initRange = format.initRange, let indexRange = format.indexRange,
               let length = format.contentLength, length > 0,
               let initial = try? MP4Index.byteRange(initRange), let index = try? MP4Index.byteRange(indexRange),
-              index.end >= initial.end, index.end < length - 1 else { return nil }
+              index.start > initial.end, index.end < length - 1 else { return nil }
         let mediaStart = index.end + 1
         return (initial.start, initial.end - initial.start + 1, mediaStart, length - mediaStart)
     }

@@ -67,14 +67,7 @@ final class RustCoreTests: XCTestCase {
         }
     }
 
-    func testCoreDeliveryKeepsQualityAndLanguageChoicesOnThePlayerAsset() async throws {
-        let world = World()
-        let visitor = ["responseContext": ["visitorData": "anonymous-visitor"]]
-        // One 600-second fragment in each track, immediately after the 44-byte sidx.
-        let index: [UInt32] = [44, 0x73696478, 0, 1, 1000, 0, 0, 1, 32, 600_000, 0]
-        let bytes = Data(count: 8) + index.map(\.bigEndian).withUnsafeBytes { Data($0) } + Data(count: 32)
-        let media = try LoopbackHTTPServer { _, _ in LoopbackHTTPResponse(body: bytes) }
-        defer { media.close() }
+    private func deliveryAnswer(origin: URL, includeAV1: Bool = false) throws -> [String: Any] {
         var splitPlayer = player
         var streaming = try XCTUnwrap(player["streamingData"] as? [String: Any])
         var formats = try XCTUnwrap(streaming["adaptiveFormats"] as? [[String: Any]])
@@ -86,11 +79,17 @@ final class RustCoreTests: XCTestCase {
         formats[1]["audioTrack"] = ["id": "en.0", "displayName": "English", "audioIsDefault": true]
         dubbed["audioTrack"] = ["id": "es.1", "displayName": "Spanish"]
         formats += [lower, dubbed]
+        if includeAV1 {
+            formats.append([
+                "itag": 401, "mimeType": "video/mp4; codecs=\"av01.0.12M.08\"",
+                "width": 3840, "height": 2160, "fps": 30, "bitrate": 12_000_000,
+            ])
+        }
         for i in formats.indices {
-            formats[i]["url"] = media.baseURL.appendingPathComponent("track-\(i)").absoluteString
+            formats[i]["url"] = origin.appendingPathComponent("track-\(i)").absoluteString
             formats[i]["initRange"] = ["start": "0", "end": "7"]
-            formats[i]["indexRange"] = ["start": "8", "end": "51"]
-            formats[i]["contentLength"] = String(bytes.count)
+            formats[i]["indexRange"] = ["start": "8", "end": "63"]
+            formats[i]["contentLength"] = "112"
         }
         streaming["adaptiveFormats"] = formats
         splitPlayer["streamingData"] = streaming
@@ -99,33 +98,87 @@ final class RustCoreTests: XCTestCase {
             "videoId": "v1", "lengthSeconds": "600", "shortDescription": "0:00 Start\n0:20 Middle\n0:40 End",
         ]
         splitPlayer["microformat"] = ["playerMicroformatRenderer": ["publishDate": "2024-01-01T00:00:00Z"]]
-        let server = try RustHTTPServer(answers: [200, 200], bodies: [visitor, splitPlayer])
+        return splitPlayer
+    }
+
+    func testCoreDeliveryKeepsQualityAndLanguageChoicesOnThePlayerAsset() async throws {
+        // The two sidx entries identify different offsets, lengths and durations in each track.
+        let index: [UInt32] = [56, 0x73696478, 0, 1, 1000, 0, 0, 2, 16, 250_000, 0, 32, 350_000, 0]
+        let header = Data(count: 8) + index.map(\.bigEndian).withUnsafeBytes { Data($0) }
+        let tracks: [String: UInt8] = ["/track-0": 1, "/track-1": 2, "/track-2": 3, "/track-3": 4]
+        let media = try LoopbackHTTPServer { path, _ in
+            guard let marker = tracks[path] else { return LoopbackHTTPResponse(status: 404) }
+            return LoopbackHTTPResponse(body: header + Data(repeating: marker, count: 16) + Data(repeating: marker + 4, count: 32))
+        }
+        defer { media.close() }
+        let world = World()
+        let visitor = ["responseContext": ["visitorData": "anonymous-visitor"]]
+        let server = try RustHTTPServer(answers: [200, 200], bodies: [visitor, deliveryAnswer(origin: media.baseURL)])
         defer { withExtendedLifetime(server) {} }
         let client = world.coreClient(server, environment: .live)
 
         let playback = try await client.playback(videoID: "v1")
 
-        let url = try XCTUnwrap(playback.hlsManifest?.url)
-        XCTAssertEqual(url.scheme, "http")
-        XCTAssertEqual(url.host, "127.0.0.1")
-        XCTAssertEqual(try playback.makeAVAsset().url, url)
+        let url = try playback.makeAVAsset().url
+        XCTAssertEqual(playback.hlsManifest?.url, url)
+        XCTAssertEqual(playback.hlsManifest?.maxHeight, 1080)
+        XCTAssertEqual(playback.hlsManifest?.maxFPS, 30)
         XCTAssertNil(playback.playableAsset)
-        let (data, response) = try await URLSession.shared.data(from: url)
-        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
-        let master = String(decoding: data, as: UTF8.self)
-        XCTAssertTrue(master.contains("RESOLUTION=1920x1080"))
-        XCTAssertTrue(master.contains("RESOLUTION=1280x720"))
-        XCTAssertTrue(master.contains("LANGUAGE=\"en\""))
-        XCTAssertTrue(master.contains("LANGUAGE=\"es\""))
-        let path = try XCTUnwrap(master.split(separator: "\n").first { !$0.hasPrefix("#") })
-        let child = try XCTUnwrap(URL(string: String(path), relativeTo: url))
-        let (playlist, _) = try await URLSession.shared.data(from: child)
-        XCTAssertTrue(String(decoding: playlist, as: UTF8.self).contains("#EXTINF:600"))
         XCTAssertNil(playback.authorizedAccountID)
         XCTAssertEqual(playback.metadata?.publishedAt?.timeIntervalSince1970, 1_704_067_200)
         XCTAssertEqual(playback.metadata?.formats.map(\.itag), ["137", "140", "136", "140"])
         XCTAssertEqual(playback.chapters.map(\.endSeconds), [20, 40, 600])
         XCTAssertEqual(server.paths.count, 2)
+
+        func fetch(_ target: URL) async throws -> Data {
+            guard target.scheme == "http", target.host == "127.0.0.1", target.port == url.port else {
+                throw URLError(.badURL)
+            }
+            let (data, response) = try await URLSession.shared.data(from: target)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        let master = String(decoding: try await fetch(url), as: UTF8.self).split(separator: "\n")
+        let audio = master.filter { $0.hasPrefix("#EXT-X-MEDIA:") && $0.contains("TYPE=AUDIO") }
+        XCTAssertEqual(audio.count, 2)
+        XCTAssertEqual(audio.filter { $0.contains("DEFAULT=YES") }.count, 1)
+        let group = try XCTUnwrap(audio.first?.firstMatch(of: /GROUP-ID="([^"]+)"/)?.1)
+        var children: [UInt8: URL] = [:]
+        for (language, marker) in [("en", UInt8(2)), ("es", 4)] {
+            let entry = try XCTUnwrap(audio.first { $0.contains("LANGUAGE=\"\(language)\"") })
+            XCTAssertTrue(entry.contains("GROUP-ID=\"\(group)\""))
+            let path = try XCTUnwrap(entry.firstMatch(of: /URI="([^"]+)"/)?.1)
+            children[marker] = try XCTUnwrap(URL(string: String(path), relativeTo: url))
+        }
+        for (size, marker) in [("1920x1080", UInt8(1)), ("1280x720", 3)] {
+            let i = try XCTUnwrap(master.firstIndex { $0.contains("RESOLUTION=\(size)") })
+            XCTAssertTrue(master[i].contains("AUDIO=\"\(group)\""))
+            let path = try XCTUnwrap(master.dropFirst(i + 1).first)
+            children[marker] = try XCTUnwrap(URL(string: String(path), relativeTo: url))
+        }
+        for (marker, child) in children {
+            let lines = String(decoding: try await fetch(child), as: UTF8.self).split(separator: "\n")
+            let paths = lines.filter { !$0.hasPrefix("#") }
+            XCTAssertEqual(paths.count, 2)
+            for (path, expected) in zip(paths, [Data(repeating: marker, count: 16), Data(repeating: marker + 4, count: 32)]) {
+                let segment = try await fetch(XCTUnwrap(URL(string: String(path), relativeTo: child)))
+                XCTAssertEqual(segment, expected)
+            }
+        }
+    }
+
+    func testAccountDeliveryRejectsAnUnavailableMediaOrigin() async throws {
+        let world = World()
+        world.seed()
+        let media = try LoopbackHTTPServer { _, _ in LoopbackHTTPResponse(status: 404) }
+        defer { media.close() }
+        let answer = try deliveryAnswer(origin: media.baseURL, includeAV1: true)
+        let server = try RustHTTPServer(answers: [200], bodies: [answer], gatedPlayback: true)
+        defer { withExtendedLifetime(server) {} }
+        var environment = world.environment()
+        environment.probe = RustCore.probe
+        let client = world.coreClient(server, environment: environment)
+        await assertFails(with: .streamsUnavailable) { _ = try await client.playback(videoID: "v1") }
     }
 
     func testUnusableAdaptiveAddressesCannotProduceAPlayableAsset() async throws {
@@ -159,8 +212,10 @@ final class RustCoreTests: XCTestCase {
     }
 
     func testIneligibleGeneratedHLSKeepsProgressivePlayback() async throws {
-        for missingDuration in [true, false] {
-            let media = try RustHTTPServer(answers: [403, 206])
+        enum InvalidStream: CaseIterable { case missingDuration, indexAtEOF, overlappingIndex }
+        for invalid in InvalidStream.allCases {
+            let retry = invalid == .indexAtEOF
+            let media = try RustHTTPServer(answers: retry ? [403, 206] : [206])
             defer { withExtendedLifetime(media) {} }
             let base = "http://127.0.0.1:\(media.port)"
             var answer = player
@@ -169,10 +224,13 @@ final class RustCoreTests: XCTestCase {
             var formats = try XCTUnwrap(streaming["adaptiveFormats"] as? [[String: Any]])
             formats[0]["url"] = base + "/video"
             formats[1]["url"] = base + "/audio"
-            if missingDuration {
+            switch invalid {
+            case .missingDuration:
                 answer["videoDetails"] = ["videoId": "v1"]
-            } else {
+            case .indexAtEOF:
                 formats[0]["contentLength"] = "1201" // No media bytes after the index.
+            case .overlappingIndex:
+                formats[0]["indexRange"] = ["start": "700", "end": "1200"]
             }
             streaming["adaptiveFormats"] = formats
             streaming["formats"] = [["itag": 18, "url": base + "/progressive", "mimeType": "video/mp4"]]
@@ -186,7 +244,7 @@ final class RustCoreTests: XCTestCase {
             XCTAssertTrue(media.paths.isEmpty)
             let probe = try await RustCore.probe(playback)
             XCTAssertTrue(probe.served)
-            XCTAssertEqual(media.paths, ["/progressive", "/progressive"])
+            XCTAssertEqual(media.paths, retry ? ["/progressive", "/progressive"] : ["/progressive"])
         }
     }
 

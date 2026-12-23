@@ -139,7 +139,7 @@ public protocol YouTubeTVClient: Sendable {
     /// A video's HLS manifest, the streams that can be played directly, and its captions.
     /// Works signed in and signed out.
     ///
-    /// Public streams are returned without a media request. When Core needs the account,
+    /// Core can prefetch media in the background. When playback needs the account,
     /// the client checks that the selected media is being served before returning it.
     func playback(videoID: YouTubeTVVideo.ID) async throws -> YouTubeTVPlayback
 
@@ -739,7 +739,7 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
     public let durationSeconds: Double?
     public let description: String?
     public let isLive: Bool
-    /// The simplest way to play the video. Nil when YouTube offers only separate streams.
+    /// The HLS address for this playback. Core can serve separate streams over loopback.
     public let hlsManifest: YouTubeTVHLSManifest?
     /// Streams with a direct URL, best quality last. Does not include the HLS manifest.
     /// Video-only and audio-only streams cannot be played on their own.

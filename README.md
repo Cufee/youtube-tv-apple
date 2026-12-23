@@ -9,8 +9,8 @@ The package provides:
 - Core control calls for catalog, account actions, and watch reports.
 - JavaScriptCore execution only for player-script challenges.
 - Playback preparation with deduplication and short-lived caching.
-- Generated HLS through `AVAssetResourceLoader`, including separate video/audio streams,
-  language tracks, and MP4 `sidx` fragments.
+- HLS delivery from Core's local HTTP server for eligible separate MP4 streams.
+- `AVAssetResourceLoader` fallback for generated HLS when Core supplies no manifest.
 - An opaque playable-asset handle with an explicit ownership boundary.
 
 It contains no consumer UI or application policy. Portable protocol code lives in
@@ -30,8 +30,10 @@ let playback = try await client.playback(videoID: videoID)
 let asset = try playback.makeAVAsset()
 ```
 
-Keep `playback` alive for as long as its generated asset is in use. The playback value retains the
-resource loader, so no global registry is required.
+Use `makeAVAsset()` for both local and remote manifests. Core can start fetching the first
+segment while the player opens its local manifest. A loopback URL works only in the running
+app. Don't save or share it. Keep `playback` alive while playing so it retains any fallback
+resource loader.
 
 Reuse your `AVPlayer` and attach `AVPlayerItem(asset: asset)` as soon as you know which stream
 to play. If you only need variants for the quality menu, load them from the same asset while
