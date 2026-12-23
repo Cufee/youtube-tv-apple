@@ -47,8 +47,10 @@ let details = try await client.video(id: videoID) // rating, subscription and re
 let related = details.relatedCards
 ```
 
-`videoMetadata(id:)` can fill missing fields from the watch page. Even `parts: [.player]`
-can fetch the page for a missing publish date. During playback,
+Swift passes `parts` and the supplied pages to Core. See the
+[Core README](https://github.com/Cufee/youtube-tv-core/blob/main/core/README.md) and
+[C header](https://github.com/Cufee/youtube-tv-core/blob/main/core/include/youtube_tv_core.h)
+for source selection and fallback rules. During playback,
 `playback.metadata` reads the same player answer locally. Use `metadata?.storyboard` for expanded
 sheets and `metadata?.chapters` for sprite crops. A missing duration does not remove chapters.
 `publishedDate` preserves a date without inventing a time. Use `contentKind.kind` and `.source`
@@ -61,8 +63,7 @@ the current response. Keep using `page` and `related` for sections and paginatio
 ## Offline replay
 
 These methods parse supplied JSON (`Data`) and optional HTML (`String`) without a session or
-network request. Omit `html` to read only the JSON. For a channel, the page is a fallback when
-the browse response is absent or names no channel.
+network request. Omit `html` to read only the JSON.
 
 ```swift
 let video = try await client.parseVideo(json: playerData, html: watchHTML, videoID: videoID)

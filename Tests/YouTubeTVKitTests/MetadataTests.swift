@@ -16,10 +16,11 @@ final class MetadataTests: XCTestCase {
             apiBaseURL: URL(string: "http://127.0.0.1:\(server.port)/fixture/youtubei/v1/")!
         ))
         let watch = #"<script>var ytInitialPlayerResponse = {"microformat":{"playerMicroformatRenderer":{"publishDate":"2026-01-02"}}};</script>"#
-        let video = try await client.parseVideo(json: jsonData(player), html: watch, parts: [.chapters])
+        let video = try await client.parseVideo(json: jsonData(player), html: watch)
         XCTAssertEqual(video.id, videoID)
-        XCTAssertNil(video.title)
         XCTAssertEqual(video.publishedDate, "2026-01-02")
+        let chapters = try await client.parseVideo(json: jsonData(player), parts: [.chapters])
+        XCTAssertNil(chapters.title)
         let refusal = jsonData(["playabilityStatus": ["status": "UNPLAYABLE"]])
         let unavailable = try await client.parseVideo(json: refusal, videoID: videoID)
         XCTAssertEqual(unavailable.id, videoID)

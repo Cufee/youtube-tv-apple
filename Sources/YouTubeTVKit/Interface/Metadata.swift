@@ -1,6 +1,6 @@
 import Foundation
 
-/// An empty list requests everything. `.player` limits watch-page enrichment to a missing publish date.
+/// Core selects metadata sources and fields. An empty list requests everything.
 public enum YouTubeTVVideoPart: String, Sendable {
     case details, chapters, storyboard, player
     case watchPage = "watch_page"
