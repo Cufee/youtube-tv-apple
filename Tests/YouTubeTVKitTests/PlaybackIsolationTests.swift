@@ -47,28 +47,27 @@ final class PlaybackIsolationTests: XCTestCase {
             bodies: [player(videoID: "v1", event: "Jane"), player(videoID: "v1", event: "John")]
         )
         defer { withExtendedLifetime(server) {} }
-        let client = world.coreClient(server)
         let jane = YouTubeTVAccount(id: "page:jane", name: "Jane")
         let john = YouTubeTVAccount(id: "page:john", name: "John")
+
+        let oldStarted = expectation(description: "First account reached the media probe")
+        let (release, continuation) = AsyncStream<Void>.makeStream()
+        var environment = world.environment()
+        environment.probe = { playback in
+            if playback.authorizedAccountID == jane.id {
+                oldStarted.fulfill()
+                for await _ in release {}
+            }
+            return MediaProbeResult(served: true, status: 206, attempts: 1)
+        }
+        let client = world.coreClient(server, environment: environment)
         try await client.selectAccount(jane)
 
-        let oldStarted = DispatchSemaphore(value: 0)
-        let releaseOld = DispatchSemaphore(value: 0)
-        var mediaChecks = 0
-        world.transport.rawRoute({ $0.httpMethod == "GET" && $0.url?.path.hasSuffix("/hls.m3u8") == true }) { _ in
-            mediaChecks += 1
-            if mediaChecks == 1 {
-                oldStarted.signal()
-                _ = releaseOld.wait(timeout: .now() + 5)
-            }
-            return HTTPResponse(statusCode: 206, body: Data(repeating: 0, count: 1024))
-        }
-
         let oldTask = Task { try await client.playback(videoID: "v1") }
-        XCTAssertEqual(oldStarted.wait(timeout: .now() + 5), .success)
+        await fulfillment(of: [oldStarted], timeout: 5)
         try await client.selectAccount(john)
         let newTask = Task { try await client.playback(videoID: "v1") }
-        releaseOld.signal()
+        continuation.finish()
 
         let current = try await newTask.value
         XCTAssertEqual(current.authorizedAccountID, "page:john")

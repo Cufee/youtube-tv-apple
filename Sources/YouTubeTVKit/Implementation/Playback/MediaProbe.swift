@@ -1,0 +1,54 @@
+import Foundation
+
+struct MediaProbeResult: Decodable, Sendable {
+    let served: Bool
+    let status: Int?
+    let attempts: Int
+}
+
+extension RustCore {
+    static func probe(_ playback: YouTubeTVPlayback) async throws -> MediaProbeResult {
+        var input: [String: Any] = [
+            "video_id": playback.videoID,
+            "is_live": playback.isLive,
+            "request_headers": playback.requestHeaders,
+        ]
+        let formats: [YouTubeTVStreamFormat]
+        let localCandidate: URL?
+        if playback.playableAsset != nil {
+            // The local manifest belongs to AVFoundation. Give Core only the renditions it serves.
+            let (video, audio) = try HLSPlaylistGenerator.renditions(for: playback)
+            formats = video + audio
+            localCandidate = video.first?.url
+            input["duration_seconds"] = playback.durationSeconds
+        } else {
+            formats = playback.formats.filter { $0.content == .progressive }
+            localCandidate = playback.hlsManifest?.url ?? formats.last?.url
+            input["hls_manifest_url"] = playback.hlsManifest?.url.absoluteString
+        }
+        if let url = localCandidate, url.isFileURL {
+            return MediaProbeResult(served: FileManager.default.fileExists(atPath: url.path), status: nil, attempts: 0)
+        }
+        input["formats"] = formats.map { format -> [String: Any] in
+            var stream: [String: Any] = [
+                "itag": format.id, "url": format.url.absoluteString, "mime_type": format.mimeType ?? "",
+            ]
+            switch format.content {
+            case .progressive: stream["content"] = "progressive"
+            case .videoOnly: stream["content"] = "video_only"
+            case .audioOnly: stream["content"] = "audio_only"
+            }
+            stream["codecs"] = format.codecs
+            stream["init_range"] = format.initRange
+            stream["index_range"] = format.indexRange
+            stream["content_length"] = format.contentLength
+            return stream
+        }
+        let request = try JSON.parserRequest("probe", json: nil, fields: [
+            "playback": input,
+            "options": ["codecs": formats.compactMap(\.codecs), "preferred_languages": Locale.preferredLanguages],
+            "timeout_ms": 15_000,
+        ])
+        return try object(from: try await player(request)).decodeMetadata()
+    }
+}

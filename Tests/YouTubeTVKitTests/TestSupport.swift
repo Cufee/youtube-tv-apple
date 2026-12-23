@@ -46,11 +46,6 @@ final class StubTransport: HTTPTransport, @unchecked Sendable {
                 return response
             }
         }
-        // Stream addresses are served unless a test says otherwise.
-        if request.httpMethod == "GET",
-           let host = request.url?.host, host.hasSuffix("example.invalid") || host.hasSuffix("googlevideo.com") {
-            return HTTPResponse(statusCode: 206, body: Data(repeating: 0, count: 1024))
-        }
         lock.withLock { unexpected.append(request) }
         throw URLError(.unsupportedURL)
     }
@@ -119,6 +114,7 @@ struct World {
             transport: transport ?? self.transport,
             clock: clock.clientClock
         )
+        environment.probe = { _ in MediaProbeResult(served: true, status: 206, attempts: 1) }
         environment.servesHLS = false
         if let solveNSig {
             environment.solveNSig = solveNSig

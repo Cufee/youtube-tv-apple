@@ -14,10 +14,7 @@ enum HLSPlaylistGenerator {
         let formats: [String: YouTubeTVStreamFormat]
     }
 
-    static func master(
-        for playback: YouTubeTVPlayback,
-        preferredLanguages: [String] = Locale.preferredLanguages
-    ) throws -> Playlist {
+    static func renditions(for playback: YouTubeTVPlayback) throws -> (video: [YouTubeTVStreamFormat], audio: [YouTubeTVStreamFormat]) {
         guard !playback.isLive else { throw YouTubeTVError.streamsUnavailable }
         let videoFormats = playback.formats.filter { format in
             format.content == .videoOnly
@@ -42,6 +39,14 @@ enum HLSPlaylistGenerator {
         guard !videoFormats.isEmpty, !audioFormats.isEmpty else {
             throw YouTubeTVError.streamsUnavailable
         }
+        return (videoFormats, audioFormats)
+    }
+
+    static func master(
+        for playback: YouTubeTVPlayback,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) throws -> Playlist {
+        let (videoFormats, audioFormats) = try renditions(for: playback)
         let languagePreferences = preferredLanguages.map { $0.lowercased() }
         func languageRank(_ format: YouTubeTVStreamFormat) -> Int {
             guard let language = format.audioTrack?.languageCode?.lowercased() else { return languagePreferences.count + 1 }

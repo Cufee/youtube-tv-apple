@@ -17,7 +17,7 @@ final class MetadataTests: XCTestCase {
             "videoDetails": ["videoId": videoID],
             "microformat": ["playerMicroformatRenderer": ["publishDate": "2026-01-02T12:34:56Z"]],
         ]
-        let server = try RustHTTPServer(answers: [200, 200, 200, 200, 200], bodies: [visitor, player, player, [:], web])
+        let server = try RustHTTPServer(answers: [200, 200, 200, 200, 200, 200], bodies: [visitor, player, player, [:], [:], web])
         defer { withExtendedLifetime(server) {} }
         let client = YouTubeTV.client(.init(
             keychainServiceName: UUID().uuidString,
@@ -68,7 +68,8 @@ final class MetadataTests: XCTestCase {
         XCTAssertEqual(live.availability.status, "OK")
         XCTAssertEqual(live.publishedDate, "2026-01-02T12:34:56Z")
         XCTAssertEqual(live.sources.last, "web_microformat")
-        XCTAssertEqual(server.paths, [visitorPath, playerPath, playerPath, "/fixture/watch?v=\(videoID)&hl=en", playerPath])
+        let watchPath = "/fixture/watch?v=\(videoID)&hl=en"
+        XCTAssertEqual(server.paths, [visitorPath, playerPath, playerPath, watchPath, watchPath, playerPath])
     }
 
     func testReplayChannelReadsWebHeaderFromJSONOrHTML() async throws {

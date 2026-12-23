@@ -70,7 +70,15 @@ final class RustCoreTests: XCTestCase {
     func testSeparateAnonymousStreamsAreServedAsGeneratedHLS() async throws {
         let world = World()
         let visitor = ["responseContext": ["visitorData": "anonymous-visitor"]]
+        let media = try RustHTTPServer(answers: [403, 206])
+        defer { withExtendedLifetime(media) {} }
         var splitPlayer = player
+        var streaming = try XCTUnwrap(player["streamingData"] as? [String: Any])
+        var formats = try XCTUnwrap(streaming["adaptiveFormats"] as? [[String: Any]])
+        formats[0]["url"] = "http://127.0.0.1:\(media.port)/video"
+        formats[1]["url"] = "http://127.0.0.1:\(media.port)/audio"
+        streaming["adaptiveFormats"] = formats
+        splitPlayer["streamingData"] = streaming
         splitPlayer["playabilityStatus"] = ["status": "OK"]
         splitPlayer["videoDetails"] = [
             "videoId": "v1", "lengthSeconds": "600", "shortDescription": "0:00 Start\n0:20 Middle\n0:40 End",
@@ -78,12 +86,11 @@ final class RustCoreTests: XCTestCase {
         splitPlayer["microformat"] = ["playerMicroformatRenderer": ["publishDate": "2024-01-01T00:00:00Z"]]
         let server = try RustHTTPServer(answers: [200, 200], bodies: [visitor, splitPlayer])
         defer { withExtendedLifetime(server) {} }
-        var environment = world.environment()
-        environment.servesHLS = true
-        let client = world.coreClient(server, environment: environment)
+        let client = world.coreClient(server, environment: .live)
 
         let playback = try await client.playback(videoID: "v1")
 
+        XCTAssertEqual(media.paths, ["/video", "/video"])
         XCTAssertEqual(playback.hlsManifest?.url.scheme, "yttv-hls")
         XCTAssertEqual(playback.hlsManifest?.maxHeight, 1080)
         XCTAssertNotNil(playback.playableAsset)

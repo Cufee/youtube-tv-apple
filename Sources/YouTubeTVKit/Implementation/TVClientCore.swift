@@ -1,9 +1,12 @@
 import Foundation
 import AVFoundation
 
+typealias MediaProbe = @Sendable (YouTubeTVPlayback) async throws -> MediaProbeResult
+
 /// Services used by the Swift adapter.
 struct ClientEnvironment: Sendable {
     var transport: (any HTTPTransport)?
+    var probe: MediaProbe = RustCore.probe
     var clock = ClientClock.live
     /// Solves YouTube's n-parameter challenges. The live one runs yt-dlp's solver in JavaScriptCore.
     var solveNSig: @Sendable (_ challenges: [String], _ playerScript: String) async throws -> [String: String] = {
@@ -34,6 +37,7 @@ actor TVClientCore: YouTubeTVClient {
     private let store: any SessionStore
     private let oauth: OAuthClient
     private let transport: any HTTPTransport
+    private let probe: MediaProbe
     private let api: InnerTubeAPI
     private let tvAppPageURL: URL
     private let tvAppSiteURL: URL
@@ -92,6 +96,7 @@ actor TVClientCore: YouTubeTVClient {
         let transport = environment.transport ?? URLSessionTransport(session: configuration.urlSession)
         self.store = store
         self.transport = transport
+        self.probe = environment.probe
         self.oauth = OAuthClient(
             transport: transport,
             baseURL: configuration.authBaseURL,
@@ -530,7 +535,11 @@ actor TVClientCore: YouTubeTVClient {
             )
             note("core", playback)
             guard accountTurn == turn else { throw YouTubeTVError.notSignedIn }
-            guard try await isServed(playback, report: &report) else {
+            report.stage = .mediaProbe
+            let result = try await probe(playback)
+            diagnostic?("media probe: served=\(result.served) attempts=\(result.attempts)")
+            guard result.served else {
+                report.httpStatus = result.status
                 throw YouTubeTVError.streamsUnavailable
             }
             report.stage = .resolution
@@ -549,35 +558,6 @@ actor TVClientCore: YouTubeTVClient {
     private func note(_ source: String, _ playback: YouTubeTVPlayback) {
         let height = playback.hlsManifest?.maxHeight ?? playback.formats.last?.height ?? 0
         diagnostic?("playback source: \(source) hls=\(playback.hlsManifest != nil) height=\(height) formats=\(playback.formats.count)")
-    }
-
-    /// Asks the stream server for the first bytes of the address a player would open. YouTube
-    /// sometimes issues addresses it then refuses, and a player cannot do anything with those.
-    private func isServed(_ playback: YouTubeTVPlayback, report: inout YouTubeTVPlaybackFailure) async throws -> Bool {
-        let address: URL?
-        if playback.hlsManifest?.url.scheme == "yttv-hls" {
-            address = playback.formats.first(where: {
-                $0.content == .videoOnly && ($0.mimeType ?? "").hasPrefix("video/mp4")
-            })?.url
-        } else {
-            address = playback.hlsManifest?.url
-                ?? playback.formats.last(where: { $0.content == .progressive })?.url
-        }
-        guard let address else { return false }
-        report.stage = .mediaProbe
-        if address.isFileURL {
-            return FileManager.default.fileExists(atPath: address.path)
-        }
-        var request = URLRequest(url: address)
-        request.httpMethod = "GET"
-        request.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
-        for (name, value) in playback.requestHeaders {
-            request.setValue(value, forHTTPHeaderField: name)
-        }
-        let status = try await send(request).statusCode
-        if (200..<300).contains(status) { return true }
-        report.httpStatus = status
-        return false
     }
 
     private func remember(_ tracking: YouTubeTVWatchTracking, videoID: String) {

@@ -222,23 +222,31 @@ final class PlaybackTests: XCTestCase {
         let world = World()
         world.seed()
         stubTVApp(in: world)
-        world.transport.stub("GET", path: "/hls.m3u8", status: 403) { _ in Data() }
+        let media = try RustHTTPServer(answers: [404])
+        defer { withExtendedLifetime(media) {} }
+        var answer = player
+        var streaming = try XCTUnwrap(answer["streamingData"] as? [String: Any])
+        streaming["hlsManifestUrl"] = "http://127.0.0.1:\(media.port)/master.m3u8"
+        answer["streamingData"] = streaming
         var first = player
         first["streamingData"] = ["formats": [["signatureCipher": "test"]]]
-        let server = try RustHTTPServer(answers: [200, 200, 200], bodies: [first, visitor, player])
+        let server = try RustHTTPServer(answers: [200, 200, 200], bodies: [first, visitor, answer])
         defer { withExtendedLifetime(server) {} }
 
-        let client: any YouTubeTVClient = world.coreClient(server)
+        var environment = world.environment()
+        environment.probe = RustCore.probe
+        let client: any YouTubeTVClient = world.coreClient(server, environment: environment)
         let failures = OSAllocatedUnfairLock(initialState: [YouTubeTVPlaybackFailure]())
         await assertFails(with: .streamsUnavailable) {
             _ = try await client.playback(videoID: "v1") { failure in
                 failures.withLock { $0.append(failure) }
             }
         }
+        XCTAssertEqual(media.paths, ["/master.m3u8"])
         let failure = try XCTUnwrap(failures.withLock { $0.first })
         XCTAssertEqual(failure.category, .mediaRejected)
         XCTAssertEqual(failure.stage, .mediaProbe)
-        XCTAssertEqual(failure.httpStatus, 403)
+        XCTAssertEqual(failure.httpStatus, 404)
         XCTAssertNil(failure.coreCode)
         XCTAssertEqual(failure.playability, .ok)
         XCTAssertEqual(failure.authenticated, false)
@@ -250,19 +258,15 @@ final class PlaybackTests: XCTestCase {
     }
 
     func testTransportFailureIsReportedToEachCallerOfOneProbe() async throws {
-        struct Probe: HTTPTransport {
-            let callers: AsyncStream<Int>
-            func send(_ request: URLRequest) async throws -> HTTPResponse {
-                for await _ in callers.prefix(2) {}
-                throw URLError(.timedOut)
-            }
-        }
         let world = World()
         let server = try RustHTTPServer(answers: [200, 200], bodies: [visitor, player])
         defer { withExtendedLifetime(server) {} }
         let (callers, arrivals) = AsyncStream<Int>.makeStream()
         var environment = world.environment()
-        environment.transport = Probe(callers: callers)
+        environment.probe = { _ in
+            for await _ in callers.prefix(2) {}
+            throw YouTubeTVError.network("Timed out")
+        }
         let client = world.coreClient(server, environment: environment)
         let calls = OSAllocatedUnfairLock(initialState: [Int]())
         // Join on the client's actor so the probe can't complete before both calls attach.
@@ -331,24 +335,25 @@ final class PlaybackTests: XCTestCase {
 
     func testProgressiveOnlyMediaDoesNotRequireGeneratedHLS() async throws {
         let world = World()
+        let media = try RustHTTPServer(answers: [206])
+        defer { withExtendedLifetime(media) {} }
         var progressive = player
         progressive["streamingData"] = [
             "expiresInSeconds": "21540",
             "formats": [[
                 "itag": 18,
-                "url": "https://stream.example.invalid/progressive.mp4",
+                "url": "http://127.0.0.1:\(media.port)/progressive.mp4",
                 "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
                 "height": 360,
             ]],
         ]
         let server = try RustHTTPServer(answers: [200, 200], bodies: [visitor, progressive])
         defer { withExtendedLifetime(server) {} }
-        var environment = world.environment()
-        environment.servesHLS = true
-        let client = world.coreClient(server, environment: environment)
+        let client = world.coreClient(server, environment: .live)
 
         let playback = try await client.playback(videoID: "v1")
 
+        XCTAssertEqual(media.paths, ["/progressive.mp4"])
         XCTAssertNil(playback.hlsManifest)
         XCTAssertEqual(playback.formats.map(\.id), ["18"])
     }

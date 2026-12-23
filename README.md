@@ -19,7 +19,7 @@ It contains no consumer UI or application policy. Portable protocol code lives i
 ## Installation
 
 Add `https://github.com/Cufee/youtube-tv-apple.git` in Xcode and link the `YouTubeTVKit` product.
-For SwiftPM, add `.package(url: "https://github.com/Cufee/youtube-tv-apple.git", from: "0.6.7")`
+For SwiftPM, add `.package(url: "https://github.com/Cufee/youtube-tv-apple.git", from: "0.6.8")`
 and `.product(name: "YouTubeTVKit", package: "youtube-tv-apple")` to your target's dependencies.
 
 ```swift
@@ -49,9 +49,9 @@ let related = details.relatedCards
 ```
 
 Swift passes `parts` and the supplied pages to Core. See the
-[Core README](https://github.com/Cufee/youtube-tv-core/blob/v0.9.26/core/README.md#L132-L162)
+[Core README](https://github.com/Cufee/youtube-tv-core/blob/v0.10.0/core/README.md#L165-L204)
 for source selection and fallback rules and the
-[C header](https://github.com/Cufee/youtube-tv-core/blob/v0.9.26/core/include/youtube_tv_core.h)
+[C header](https://github.com/Cufee/youtube-tv-core/blob/v0.10.0/core/include/youtube_tv_core.h)
 for the underlying entry points. During playback,
 `playback.metadata` reads the same player answer locally. Use `metadata?.storyboard` for expanded
 sheets and `metadata?.chapters` for sprite crops. A missing duration does not remove chapters.
@@ -93,6 +93,10 @@ and positive dimensions in the input. Map the parsed URLs to local assets before
 reject unmapped URLs and preserve sprite crops.
 
 ## Playback failures
+
+Call `playback` once. Core checks the selected media address and handles transient refusals
+on that same address for up to 12 seconds. Calling `playback` again after a failure requests
+a new player answer. The optional diagnostic callback reports the probe's attempt count.
 
 ```swift
 let playback = try await client.playback(videoID: videoID) { failure in
