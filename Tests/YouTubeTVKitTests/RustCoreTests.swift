@@ -280,7 +280,15 @@ final class RustCoreTests: XCTestCase {
             let visitor = ["responseContext": ["visitorData": "anonymous-visitor"]]
             let server = try RustHTTPServer(answers: [200, 200, 200], bodies: [visitor, answer, fallback])
             defer { withExtendedLifetime(server) {} }
-            let client = World().coreClient(server, environment: .live)
+            // The progressive response belongs to the next independent playback attempt.
+            var environment = ClientEnvironment.live
+            environment.playbackCall = { data in
+                if JSON(data: data)["anonymous_sabr"].bool == true {
+                    throw YouTubeTVError.streamsUnavailable
+                }
+                return try await RustCore.player(data)
+            }
+            let client = World().coreClient(server, environment: environment)
             await assertFails(with: .streamsUnavailable) { _ = try await client.playback(videoID: "v1") }
             let playback = try await client.playback(videoID: "v1")
             XCTAssertNil(playback.playableAsset)

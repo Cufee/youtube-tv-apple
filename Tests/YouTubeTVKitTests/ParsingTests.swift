@@ -440,6 +440,31 @@ final class ParsingTests: XCTestCase {
         }
     }
 
+    func testSABRExposesOnlySeparateFilesFromThisDelivery() throws {
+        let root = "http://127.0.0.1:4321/d/sample"
+        let answer = JSON(data: jsonData([
+            "playabilityStatus": ["status": "OK"],
+            "videoDetails": ["videoId": "sample", "lengthSeconds": "150"],
+            "delivery_manifest_url": "\(root)/master.m3u8",
+            "delivery_max_height": 1080,
+            "streamingData": [
+                "hlsManifestUrl": "\(root)/master.m3u8",
+                "formats": [["itag": 18, "url": "https://stream.example.invalid/gated"]],
+            ] as [String: Any],
+            "delivery_formats": [
+                ["itag": 315, "url": "\(root)/files/0", "mimeType": "video/webm; codecs=\"vp9\"", "height": 2160],
+                ["itag": 140, "url": "\(root)/files/1", "mimeType": "audio/mp4; codecs=\"mp4a.40.2\""],
+                ["itag": 303, "url": "http://127.0.0.1:4321/d/other/files/2", "mimeType": "video/webm"],
+                ["itag": 337, "url": "https://stream.example.invalid/files/3", "mimeType": "video/webm"],
+            ] as [[String: Any]],
+        ]))
+        let playback = try PlayerParser.playback(from: answer, now: Date(), sabrDelivery: true)
+        XCTAssertEqual(playback.hlsManifest?.maxHeight, 1080)
+        XCTAssertEqual(playback.formats.map(\.id), ["140", "315"])
+        XCTAssertEqual(playback.formats.map(\.content), [.audioOnly, .videoOnly])
+        XCTAssertEqual(playback.formats.last?.height, 2160)
+    }
+
     func testStreamsWithoutDirectURLsAreUnavailable() {
         XCTAssertThrowsError(try PlayerParser.playback(from: fixtureJSON("player_sabr_only"), now: Date())) { error in
             XCTAssertEqual(error as? YouTubeTVError, .streamsUnavailable)

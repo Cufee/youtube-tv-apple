@@ -134,8 +134,12 @@ struct World {
         TVClientCore(configuration: configuration, store: store, environment: environment())
     }
 
-    func coreClient(_ server: RustHTTPServer, environment: ClientEnvironment? = nil) -> TVClientCore {
+    func coreClient(
+        _ server: RustHTTPServer, environment: ClientEnvironment? = nil,
+        playbackAccountPolicy: YouTubeTVConfiguration.PlaybackAccountPolicy = .accountFirst
+    ) -> TVClientCore {
         var config = configuration
+        config.playbackAccountPolicy = playbackAccountPolicy
         config.apiBaseURL = URL(string: "http://127.0.0.1:\(server.port)/youtubei/v1")!
         return TVClientCore(configuration: config, store: store, environment: environment ?? self.environment())
     }

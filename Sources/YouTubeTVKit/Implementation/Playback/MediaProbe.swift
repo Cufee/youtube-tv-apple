@@ -15,6 +15,12 @@ extension URL {
 
 extension RustCore {
     static func probe(_ playback: YouTubeTVPlayback) async throws -> MediaProbeResult {
+        try await probe(playback, n: nil, call: player)
+    }
+
+    static func probe(
+        _ playback: YouTubeTVPlayback, n: [String: String]?, call: @Sendable (Data) async throws -> Data
+    ) async throws -> MediaProbeResult {
         var input: [String: Any] = [
             "video_id": playback.videoID,
             "is_live": playback.isLive,
@@ -51,12 +57,20 @@ extension RustCore {
             stream["content_length"] = format.contentLength
             return stream
         }
-        let request = try JSON.parserRequest("probe", json: nil, fields: [
+        var fields: [String: Any] = [
             "playback": input,
             "options": ["codecs": formats.compactMap(\.codecs), "preferred_languages": Locale.preferredLanguages],
             "retry_ms": 20_000,
             "timeout_ms": 25_000,
-        ])
-        return try object(from: try await player(request)).decodeMetadata()
+        ]
+        fields["n"] = n
+        let request = try JSON.parserRequest("probe", json: nil, fields: fields)
+        let data = try await call(request)
+        var authRequired = false
+        do {
+            return try object(from: data) { code, _ in authRequired = code == .authRequired }.decodeMetadata()
+        } catch where n != nil && authRequired {
+            throw YouTubeTVError.notSignedIn
+        }
     }
 }

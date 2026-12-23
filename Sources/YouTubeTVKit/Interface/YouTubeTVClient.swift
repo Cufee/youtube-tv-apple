@@ -17,6 +17,20 @@ public enum YouTubeTV {
 /// The portable core uses its own network transport. These overrides do not isolate a live
 /// client for offline tests; use a scripted `YouTubeTVClient` instead.
 public struct YouTubeTVConfiguration: Sendable {
+    /// Controls which identity asks for playback. Browsing and watch reporting are unchanged.
+    public enum PlaybackAccountPolicy: Sendable {
+        /// Use the active session when available.
+        case accountFirst
+        /// Ask as a guest first, allowing Core to use the active session for gated media.
+        case anonymousFirst
+        /// Always request media without an account credential.
+        case anonymous
+    }
+
+    public var playbackAccountPolicy: PlaybackAccountPolicy
+    /// Prefer TV SABR when playing without a session or with the anonymous policy.
+    /// Unsupported streams can fall back once to direct anonymous playback.
+    public var preferAnonymousSABR: Bool
     /// Session for requests issued by the Swift adapter.
     public var urlSession: URLSession
     /// Keychain service that holds sign-in sessions, one per account.
@@ -39,12 +53,16 @@ public struct YouTubeTVConfiguration: Sendable {
         keychainServiceName: String = "YouTubeTVKit.sessions",
         authBaseURL: URL = URL(string: "https://www.youtube.com")!,
         apiBaseURL: URL = URL(string: "https://www.youtube.com/youtubei/v1")!,
+        playbackAccountPolicy: PlaybackAccountPolicy = .accountFirst,
+        preferAnonymousSABR: Bool = false,
         diagnostic: (@Sendable (String) -> Void)? = nil
     ) {
         self.urlSession = urlSession
         self.keychainServiceName = keychainServiceName
         self.authBaseURL = authBaseURL
         self.apiBaseURL = apiBaseURL
+        self.playbackAccountPolicy = playbackAccountPolicy
+        self.preferAnonymousSABR = preferAnonymousSABR
         self.diagnostic = diagnostic
     }
 }
@@ -154,6 +172,10 @@ public protocol YouTubeTVClient: Sendable {
     /// is an optional latency hint and returns after scheduling, not after the network finishes.
     func prepare(videoID: YouTubeTVVideo.ID) async
 
+    /// Discards failed media for this video in the current account. The next resolution
+    /// can use an alternative delivery once, when the failed answer offered one.
+    func invalidatePlayback(videoID: YouTubeTVVideo.ID) async
+
     // MARK: Actions (require sign-in)
 
     /// Likes, dislikes or clears the active account's rating of a video.
@@ -190,6 +212,10 @@ public protocol YouTubeTVClient: Sendable {
     /// `accountID` and no other: when that is not the active account, or the account in use has
     /// changed since the ping's tracking was issued, this throws `notSignedIn`.
     func report(_ ping: YouTubeTVWatchPing, accountID: YouTubeTVAccount.ID) async throws
+}
+
+public extension YouTubeTVClient {
+    func invalidatePlayback(videoID: YouTubeTVVideo.ID) async {}
 }
 
 // MARK: - Watch history

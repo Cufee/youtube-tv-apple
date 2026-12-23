@@ -84,7 +84,7 @@ final class PlaybackIsolationTests: XCTestCase {
         let visitor = ["responseContext": ["visitorData": "anonymous-visitor"]]
         let server = try RustHTTPServer(answers: [200, 200], bodies: [visitor, player(videoID: "v1", event: "Anonymous")])
         defer { withExtendedLifetime(server) {} }
-        let client = world.coreClient(server)
+        let client = world.coreClient(server, playbackAccountPolicy: .anonymousFirst)
         try await client.selectAccount(jane)
 
         let playback = try await client.playback(videoID: "v1")

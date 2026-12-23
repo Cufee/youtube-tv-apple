@@ -154,6 +154,7 @@ enum PlayerParser {
         userAgent: String = HTTP.tvUserAgent,
         authorizedAccountID: String? = nil,
         accountTurn: Int? = nil,
+        sabrDelivery: Bool = false,
         solvedSignatures: [String: String]? = nil,
         transformURL: (URL) -> URL = { $0 }
     ) throws -> YouTubeTVPlayback {
@@ -186,8 +187,21 @@ enum PlayerParser {
                 url: $0, maxHeight: response["delivery_max_height"].int, maxFPS: response["delivery_max_fps"].double
             )
         }
-        var formats = Self.formats(in: streaming["formats"], content: .progressive, solvedSignatures: solvedSignatures, transformURL: transformURL)
-            + Self.formats(in: streaming["adaptiveFormats"], content: nil, solvedSignatures: solvedSignatures, transformURL: transformURL)
+        var formats: [YouTubeTVStreamFormat]
+        if sabrDelivery {
+            // A SABR answer may also advertise gated file URLs. Only the
+            // separate VP9 and AAC files from the same Core delivery are usable.
+            let folder = hlsManifest?.url.deletingLastPathComponent().appendingPathComponent("files")
+            formats = Self.formats(in: response["delivery_formats"], content: nil,
+                                   solvedSignatures: nil, transformURL: { $0 }).filter { format in
+                guard let folder, folder.host == "127.0.0.1", folder.scheme == "http",
+                      let id = Int(format.url.lastPathComponent), id >= 0 else { return false }
+                return format.url == folder.appendingPathComponent(String(id))
+            }
+        } else {
+            formats = Self.formats(in: streaming["formats"], content: .progressive, solvedSignatures: solvedSignatures, transformURL: transformURL)
+                + Self.formats(in: streaming["adaptiveFormats"], content: nil, solvedSignatures: solvedSignatures, transformURL: transformURL)
+        }
         guard hlsManifest != nil || !formats.isEmpty else {
             throw YouTubeTVError.streamsUnavailable
         }

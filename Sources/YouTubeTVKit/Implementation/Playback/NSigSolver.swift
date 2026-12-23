@@ -18,6 +18,18 @@ enum NSigSolver {
         kind: ChallengeKind = .n
     ) async throws -> [String: String] {
         guard !challenges.isEmpty else { return [:] }
+        return try await run(challenges, playerScript: playerScript, kind: kind)
+    }
+
+    /// Build the extractor before the first account video is requested. No media
+    /// challenge, account information or playback request is needed to do this.
+    static func prepare(_ playerScript: String) async {
+        _ = try? await run([], playerScript: playerScript, kind: .n)
+    }
+
+    private static func run(
+        _ challenges: [String], playerScript: String, kind: ChallengeKind
+    ) async throws -> [String: String] {
         return try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 do {
@@ -29,7 +41,7 @@ enum NSigSolver {
         }
     }
 
-    private static let queue = DispatchQueue(label: "YouTubeTVKit.nsig-solver")
+    private static let queue = DispatchQueue(label: "YouTubeTVKit.nsig-solver", qos: .userInitiated)
     private static let runtime = NSigRuntime()
 }
 
@@ -43,6 +55,7 @@ private final class NSigRuntime: @unchecked Sendable {
         playerScript: String,
         kind: NSigSolver.ChallengeKind
     ) throws -> [String: String] {
+        if challenges.isEmpty && preprocessed?.script == playerScript { return [:] }
         let context = try makeContext()
         context.setObject(playerScript, forKeyedSubscript: "ytPlayerSource" as NSString)
         let challengesData = try JSONSerialization.data(withJSONObject: challenges)
