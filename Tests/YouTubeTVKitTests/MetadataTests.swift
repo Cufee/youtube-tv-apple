@@ -28,10 +28,11 @@ final class MetadataTests: XCTestCase {
         XCTAssertEqual(playerOnly.sources, ["player"])
         let chapters = try await client.parseVideo(json: jsonData(player), parts: [.chapters])
         XCTAssertNil(chapters.title)
-        let refusal = jsonData(["playabilityStatus": ["status": "UNPLAYABLE"]])
+        let refusal = jsonData(["playabilityStatus": ["status": "UNPLAYABLE", "messages": ["Private video"]]])
         let unavailable = try await client.parseVideo(json: refusal, videoID: videoID)
         XCTAssertEqual(unavailable.id, videoID)
         XCTAssertEqual(unavailable.availability.status, "UNPLAYABLE")
+        XCTAssertTrue(unavailable.isPrivate)
 
         let page = #"<script>var ytInitialData = {"metadata":{"channelMetadataRenderer":{"externalId":"\#(channelID)","title":"Page"}}};</script>"#
         let channel = try await client.parseChannel(channelID: channelID, html: page)
@@ -132,6 +133,7 @@ final class MetadataTests: XCTestCase {
         XCTAssertFalse(video.authenticated)
         XCTAssertEqual(video.availability.status, "UNPLAYABLE")
         XCTAssertEqual(video.availability.reason, "Unavailable")
+        XCTAssertFalse(video.isPrivate)
         XCTAssertEqual(video.contentKind.kind, "unknown")
         XCTAssertNil(video.contentKind.source)
         let channel = try await client.channelMetadata(id: channelID)
