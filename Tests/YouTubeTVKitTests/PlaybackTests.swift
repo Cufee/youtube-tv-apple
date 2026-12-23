@@ -147,9 +147,9 @@ final class PlaybackTests: XCTestCase {
     }
 
     private func sabrAnswer(
-        challenges: [String] = [], authenticated: Bool = true, files: [[String: Any]]? = nil
+        challenges: [String] = [], authenticated: Bool = true, files: [[String: Any]]? = nil,
+        url: String = "http://127.0.0.1:54321/session/master.m3u8"
     ) -> Data {
-        let url = "http://127.0.0.1:54321/session/master.m3u8"
         var answer = player
         answer["authenticated"] = authenticated
         answer["delivery_transport"] = "sabr"
@@ -547,17 +547,35 @@ final class PlaybackTests: XCTestCase {
         XCTAssertNotNil(playback.watchTracking)
     }
 
-    func testStartupSelectionOnlyProbesMatchingSABRFiles() async throws {
-        let base = URL(string: "http://127.0.0.1:54321/session/files/")!
-        let video = base.appendingPathComponent("0")
-        let audio = base.appendingPathComponent("1")
-        let unknown = base.appendingPathComponent("2")
-        let answer = sabrAnswer(files: [
-            ["itag": 313, "url": video.absoluteString, "mimeType": "video/webm", "height": 2160],
-            ["itag": 140, "url": audio.absoluteString, "mimeType": "audio/mp4"],
+    private let startupVideo = URL(string: "http://127.0.0.1:54321/session/files/0")!
+    private let startupAudio = URL(string: "http://127.0.0.1:54321/session/files/1")!
+
+    private var startupAnswer: Data {
+        sabrAnswer(files: [
+            ["itag": 313, "url": startupVideo.absoluteString, "mimeType": "video/webm", "height": 2160],
+            ["itag": 140, "url": startupAudio.absoluteString, "mimeType": "audio/mp4"],
         ])
-        let selections: [(URL, URL)?] = [(video, audio), (audio, video), (unknown, audio), (video, unknown), nil]
-        for selection in selections {
+    }
+
+    func testStartupSelectionOnlyProbesMatchingSABRFiles() async throws {
+        let video = startupVideo, audio = startupAudio
+        let unknown = video.deletingLastPathComponent().appendingPathComponent("2")
+        let answer = startupAnswer
+        var legacy = player
+        legacy["authenticated"] = true
+        let fallback = jsonData(["ok": true, "result": legacy])
+        let cases: [((URL, URL)?, String?, String?)] = [
+            ((video, audio), "sabr", "313"), ((audio, video), "sabr", "313"),
+            ((unknown, audio), "sabr", "313"), ((video, unknown), "sabr", "313"), (nil, "sabr", "313"),
+            ((video, audio), "sabr", nil), ((video, audio), "sabr", "137"),
+            ((video, audio), "delivery_source", "313"), ((video, audio), nil, "313"),
+        ]
+        for (selection, kind, itag) in cases {
+            let confirmed = selection?.0 == video && selection?.1 == audio && kind == "sabr" && itag == "313"
+            var result: [String: Any] = ["served": true, "attempts": 1]
+            result["kind"] = kind
+            result["itag"] = itag
+            let probe = jsonData(["ok": true, "result": result])
             let world = World()
             world.seed()
             let calls = OSAllocatedUnfairLock(initialState: [String]())
@@ -575,6 +593,10 @@ final class PlaybackTests: XCTestCase {
                 calls.withLock { $0.append(type) }
                 if input["type"].string == "player" {
                     XCTAssertTrue(input["sabr_startup"].isNull)
+                    if input["sabr"].bool == false {
+                        XCTAssertEqual(input["signed_in"].bool, true)
+                        return fallback
+                    }
                     return answer
                 }
                 if selection?.0 == video, selection?.1 == audio {
@@ -586,14 +608,164 @@ final class PlaybackTests: XCTestCase {
                 }
                 XCTAssertTrue(input["playback"]["formats"].array.isEmpty)
                 XCTAssertEqual(input["n"].rawValue as? [String: String], [:])
-                return jsonData(["ok": true, "result": ["served": true, "attempts": 1]])
+                return probe
             }
             let client = TVClientCore(configuration: configuration, store: world.store, environment: environment)
             let playback = try await client.playback(videoID: "v1")
             XCTAssertEqual(calls.withLock { $0 }, ["player", "selection", "probe"])
             XCTAssertEqual(playback.authorizedAccountID, "page:jane")
             XCTAssertNotNil(playback.watchTracking)
+            XCTAssertEqual(playback.primedFiles?.video, confirmed ? video : nil)
+            XCTAssertEqual(playback.primedFiles?.audio, confirmed ? audio : nil)
+            if !confirmed {
+                await client.invalidatePlayback(videoID: "v1")
+                let retry = try await client.playback(videoID: "v1")
+                XCTAssertNil(retry.primedFiles)
+                XCTAssertEqual(retry.formats.map(\.id), ["18"])
+                XCTAssertEqual(calls.withLock { $0 }, ["player", "selection", "probe", "player"])
+            }
         }
+    }
+
+    /// The initial request allowed anonymous playback but served the account's files.
+    private func primedClient(
+        _ world: World, refreshProbe: @escaping @Sendable () async throws -> Data? = { nil }
+    ) async throws -> (TVClientCore, OSAllocatedUnfairLock<[String]>) {
+        world.seed()
+        var configuration = world.configuration
+        configuration.playbackAccountPolicy = .anonymousFirst
+        configuration.startupSelection = { [startupVideo, startupAudio] _ in (startupVideo, startupAudio) }
+        let answer = startupAnswer
+        let served = jsonData(["ok": true, "result": ["served": true, "attempts": 1, "kind": "sabr", "itag": "313"]])
+        var legacy = player
+        legacy["authenticated"] = true
+        let fallback = jsonData(["ok": true, "result": legacy])
+        let routes = OSAllocatedUnfairLock(initialState: [String]())
+        var environment = world.environment()
+        environment.playbackCall = { data in
+            let request = JSON(data: data)
+            if request["type"].string == "probe" {
+                XCTAssertNotNil(request["sabr_startup"]["video_url"].string)
+                if routes.withLock({ $0.last }) == "refresh", let result = try await refreshProbe() { return result }
+                return served
+            }
+            XCTAssertEqual(request["credential"]["access_token"].string, "Access-1")
+            let direct = request["sabr"].bool == false
+            let standard = request["anonymous_first"].bool == true
+            XCTAssertEqual(request["signed_in"].bool, standard ? nil : true)
+            if !direct { XCTAssertEqual(request["sabr"].string, "host") }
+            routes.withLock { $0.append(standard ? "standard" : direct ? "legacy" : "refresh") }
+            return direct ? fallback : answer
+        }
+        let client = TVClientCore(configuration: configuration, store: world.store, environment: environment)
+        let initial = try await client.playback(videoID: "v1")
+        XCTAssertEqual(initial.primedFiles?.video, startupVideo)
+        XCTAssertEqual(initial.primedFiles?.audio, startupAudio)
+        await client.invalidatePlayback(videoID: "v1")
+        return (client, routes)
+    }
+
+    func testPrimedAccountDeliveryRefreshesOnceBeforeLegacy() async throws {
+        let (client, routes) = try await primedClient(World())
+        let fresh = try await client.playback(videoID: "v1")
+        XCTAssertEqual(fresh.primedFiles?.video, startupVideo)
+        XCTAssertEqual(fresh.primedFiles?.audio, startupAudio)
+        await client.invalidatePlayback(videoID: "v1")
+        let legacy = try await client.playback(videoID: "v1")
+        XCTAssertNil(legacy.primedFiles)
+        XCTAssertEqual(legacy.formats.map(\.id), ["18"])
+        await client.invalidatePlayback(videoID: "v1")
+        _ = try await client.playback(videoID: "v1")
+        XCTAssertEqual(routes.withLock { $0 }, ["standard", "refresh", "legacy", "standard"])
+    }
+
+    func testCachedDeliveryChecksOnlyTheLocalListenerAndReplacesALostPortOnce() async throws {
+        let world = World()
+        world.seed()
+        var configuration = world.configuration
+        configuration.playbackAccountPolicy = .anonymousFirst
+        let address = "http://127.0.0.1:54321/d/old/master.m3u8"
+        let old = sabrAnswer(url: address)
+        let fresh = sabrAnswer(url: "http://127.0.0.1:54322/d/new/master.m3u8")
+        let served = jsonData(["ok": true, "result": ["served": true, "attempts": 1, "kind": "sabr"]])
+        let commands = OSAllocatedUnfairLock(initialState: [String]())
+        var environment = world.environment()
+        environment.playbackCall = { data in
+            let request = JSON(data: data)
+            let type = request["type"].string ?? ""
+            let count = commands.withLock { log in
+                log.append(type)
+                return log.filter { $0 == type }.count
+            }
+            switch type {
+            case "delivery_status":
+                XCTAssertEqual(request["url"].string, address)
+                XCTAssertTrue(request["credential"].isNull)
+                return jsonData(["ok": true, "result": ["valid": count == 1]])
+            case "player":
+                if count == 1 { return old }
+                XCTAssertEqual(request["signed_in"].bool, true)
+                XCTAssertEqual(request["sabr"].string, "host")
+                XCTAssertEqual(request["credential"]["access_token"].string, "Access-1")
+                return fresh
+            default:
+                XCTAssertEqual(type, "probe")
+                return served
+            }
+        }
+        let client = TVClientCore(configuration: configuration, store: world.store, environment: environment)
+        let first = try await client.playback(videoID: "v1")
+        await client.prepare(videoID: "v1")
+        let kept = try await client.playback(videoID: "v1")
+        XCTAssertEqual(kept.hlsManifest?.url, first.hlsManifest?.url)
+        let replaced = try await client.playback(videoID: "v1")
+        XCTAssertEqual(replaced.hlsManifest?.url.port, 54322)
+        XCTAssertEqual(commands.withLock { $0 }, ["player", "probe", "delivery_status", "delivery_status", "player", "probe"])
+    }
+
+    func testFreshAccountProbeCannotRetryRefusalsOrCancellation() async throws {
+        for status in [401, 403, 407, 429, nil] {
+            let (client, routes) = try await primedClient(World()) {
+                guard let status else { throw CancellationError() }
+                return jsonData(["ok": true, "result": ["served": false, "attempts": 1, "status": status]])
+            }
+            do {
+                _ = try await client.playback(videoID: "v1")
+                XCTFail("Failed refresh returned playback")
+            } catch is CancellationError {
+                XCTAssertNil(status)
+            } catch {
+                XCTAssertNotNil(status)
+                XCTAssertEqual(error as? YouTubeTVError, .streamsUnavailable)
+            }
+            XCTAssertEqual(routes.withLock { $0 }, ["standard", "refresh"])
+        }
+    }
+
+    func testPrimedRetryRequiresItsOriginalAccount() async throws {
+        let world = World()
+        let (missing, requests) = try await primedClient(world)
+        world.store.deleteSession(accountID: "page:jane")
+        await assertFails(with: .notSignedIn) { _ = try await missing.playback(videoID: "v1") }
+        XCTAssertEqual(requests.withLock { $0 }, ["standard"])
+
+        let started = expectation(description: "Refresh probe")
+        let (wait, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let switching = World()
+        switching.seed(accountID: "other", active: false)
+        let (client, routes) = try await primedClient(switching) {
+            started.fulfill()
+            for await _ in wait {}
+            return nil
+        }
+        let retry = Task { try await client.playback(videoID: "v1") }
+        await fulfillment(of: [started], timeout: 3)
+        try await client.selectAccount(YouTubeTVAccount(id: "other", name: "Other"))
+        try await client.selectAccount(YouTubeTVAccount(id: "page:jane", name: "Jane"))
+        release.finish()
+        await assertFails(with: .notSignedIn) { _ = try await retry.value }
+        XCTAssertEqual(routes.withLock { $0 }, ["standard", "refresh"])
     }
 
     func testFailedSABRProbeUsesTheSameAccountForLegacyPlayback() async throws {

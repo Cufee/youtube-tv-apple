@@ -74,11 +74,43 @@ public struct YouTubeTVConfiguration: Sendable {
 
 // MARK: - Client
 
+/// Actions on behalf of the signed-in account.
+public protocol YouTubeTVAccountActions: Sendable {
+    /// Likes, dislikes or clears the active account's rating of a video.
+    func setRating(_ rating: YouTubeTVRating, forVideo videoID: YouTubeTVVideo.ID) async throws
+
+    /// Subscribes the active account to a channel.
+    func subscribe(toChannelID channelID: YouTubeTVChannel.ID) async throws
+
+    /// Unsubscribes the active account from a channel.
+    func unsubscribe(fromChannelID channelID: YouTubeTVChannel.ID) async throws
+
+    /// Adds a video to the active account's Watch later list.
+    func addToWatchLater(videoID: YouTubeTVVideo.ID) async throws
+
+    /// Removes a video from the active account's Watch later list.
+    func removeFromWatchLater(videoID: YouTubeTVVideo.ID) async throws
+
+    /// Whether this client can offer “Not interested” on this Home card. No lookup is made.
+    /// YouTube may still omit the action when its menu is requested.
+    func supportsRecommendationFeedback(for video: YouTubeTVVideo) -> Bool
+
+    /// Sends “Not interested” for this occurrence of a Home recommendation. Returns false
+    /// when YouTube does not offer the action. A change of account invalidates the card.
+    func markNotInterested(in video: YouTubeTVVideo, accountID: String) async throws -> Bool
+}
+
+public extension YouTubeTVAccountActions {
+    func supportsRecommendationFeedback(for video: YouTubeTVVideo) -> Bool { false }
+    func markNotInterested(in video: YouTubeTVVideo, accountID: String) async throws -> Bool { false }
+}
+
 /// A client for YouTube that signs in and calls YouTube as the YouTube TV app does.
 ///
 /// Methods marked "requires sign-in" throw `YouTubeTVError.notSignedIn` when nobody is signed in.
 /// Methods marked "personal" also work signed out, but only return the account's content when signed in.
-public protocol YouTubeTVClient: Sendable {
+public protocol YouTubeTVClient: YouTubeTVAccountActions, YouTubeTVMetadataClient,
+                                  YouTubeTVPlaybackClient, YouTubeTVWatchReporting {
     // MARK: Accounts
 
     /// Signed-in accounts, most recently used first.
@@ -130,8 +162,10 @@ public protocol YouTubeTVClient: Sendable {
 
     /// Playlists owned by the active account.
     func savedPlaylists() async throws -> YouTubeTVPage
+}
 
-    // MARK: Catalog (personal)
+/// Catalog pages and metadata, including local parsing of responses supplied by a host.
+public protocol YouTubeTVMetadataClient: Sendable {
 
     /// Videos in a playlist.
     func playlist(id: YouTubeTVPlaylist.ID) async throws -> YouTubeTVPage
@@ -159,9 +193,10 @@ public protocol YouTubeTVClient: Sendable {
 
     /// Check a members-only listing for this account without requesting streams or reporting a watch.
     func canPlayMembersOnlyVideo(videoID: String, accountID: String) async throws -> Bool
+}
 
-    // MARK: Playback (personal)
-
+/// Stream selection, preparation and recovery for the current viewer.
+public protocol YouTubeTVPlaybackClient: Sendable {
     /// A video's HLS manifest, the streams that can be played directly, and its captions.
     /// Works signed in and signed out.
     ///
@@ -181,28 +216,12 @@ public protocol YouTubeTVClient: Sendable {
     func prepare(videoID: YouTubeTVVideo.ID) async
 
     /// Discards failed media for this video in the current account. The next resolution
-    /// can use an alternative delivery once, when the failed answer offered one.
+    /// can refresh a primed file pair once before switching to an alternative delivery.
     func invalidatePlayback(videoID: YouTubeTVVideo.ID) async
+}
 
-    // MARK: Actions (require sign-in)
-
-    /// Likes, dislikes or clears the active account's rating of a video.
-    func setRating(_ rating: YouTubeTVRating, forVideo videoID: YouTubeTVVideo.ID) async throws
-
-    /// Subscribes the active account to a channel.
-    func subscribe(toChannelID channelID: YouTubeTVChannel.ID) async throws
-
-    /// Unsubscribes the active account from a channel.
-    func unsubscribe(fromChannelID channelID: YouTubeTVChannel.ID) async throws
-
-    /// Adds a video to the active account's Watch later list.
-    func addToWatchLater(videoID: YouTubeTVVideo.ID) async throws
-
-    /// Removes a video from the active account's Watch later list.
-    func removeFromWatchLater(videoID: YouTubeTVVideo.ID) async throws
-
-    // MARK: Watch history (requires sign-in)
-
+/// History reporting uses the identity and tracking data from actual playback.
+public protocol YouTubeTVWatchReporting: Sendable {
     /// What YouTube credits a watch of this video to the account by. Ask once for each playing
     /// of a video, then send `report(_:accountID:)` what was watched. Nil when YouTube issued
     /// none, in which case the watch cannot be reported.
@@ -211,8 +230,7 @@ public protocol YouTubeTVClient: Sendable {
     /// through its answer: when it is not, this throws `notSignedIn` and nothing of one account's
     /// is asked or told as another.
     ///
-    /// The streams usually come from a client without an account, so this asks YouTube's TV
-    /// client as the account and keeps only these values from its answer.
+    /// The client can reuse tracking from signed-in playback or ask for it separately.
     func watchTracking(videoID: YouTubeTVVideo.ID, accountID: YouTubeTVAccount.ID) async throws -> YouTubeTVWatchTracking?
 
     /// Tells YouTube that the account started a video or watched a stretch of it, which puts the
@@ -222,8 +240,11 @@ public protocol YouTubeTVClient: Sendable {
     func report(_ ping: YouTubeTVWatchPing, accountID: YouTubeTVAccount.ID) async throws
 }
 
-public extension YouTubeTVClient {
+public extension YouTubeTVPlaybackClient {
     func invalidatePlayback(videoID: YouTubeTVVideo.ID) async {}
+}
+
+public extension YouTubeTVMetadataClient {
     func canPlayMembersOnlyVideo(videoID: String, accountID: String) async throws -> Bool { false }
 }
 
@@ -408,6 +429,7 @@ public struct YouTubeTVVideo: Identifiable, Hashable, Sendable {
     public let resumePositionSeconds: Double?
     /// Labels YouTube shows on the video, such as `"New"`, `"4K"` or `"CC"`.
     public let badgeLabels: [String]
+    var recommendationFeedback: RecommendationFeedback?
 
     public init(
         id: String,
@@ -650,6 +672,7 @@ public struct YouTubeTVPage: Hashable, Sendable {
 public struct YouTubeTVContinuation: Hashable, Sendable {
     // Opaque to callers: the request to repeat and the token that continues it.
     let request: ContinuationRequest
+    var homeViewer: HomeViewer?
 
     /// Creates an opaque continuation for a client fixture without exposing live request details.
     /// Creates a continuation for a caller that has the request and opaque token supplied by
@@ -816,6 +839,9 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
     /// The account whose sign-in asked YouTube for these streams. Nil when YouTube served them
     /// to a viewer without an account.
     public let authorizedAccountID: String?
+    /// The separate SABR files whose first fragments Core fetched for this playback.
+    /// A host may use this to distinguish a primed open from a cold quality change.
+    public internal(set) var primedFiles: (video: URL, audio: URL)?
     /// Opaque transport of a generated HLS manifest. Keep the playback value alive while playing.
     public var playableAsset: YouTubeTVPlayableAsset?
 
@@ -864,6 +890,7 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
             && lhs.storyboardSpec == rhs.storyboardSpec && lhs.requestHeaders == rhs.requestHeaders
             && lhs.expiresAt == rhs.expiresAt
             && lhs.watchTracking == rhs.watchTracking && lhs.authorizedAccountID == rhs.authorizedAccountID
+            && lhs.primedFiles?.video == rhs.primedFiles?.video && lhs.primedFiles?.audio == rhs.primedFiles?.audio
     }
 
     public func hash(into hasher: inout Hasher) {

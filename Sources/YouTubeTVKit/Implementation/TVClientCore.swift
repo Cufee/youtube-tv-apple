@@ -9,6 +9,7 @@ struct ClientEnvironment: Sendable {
     var transport: (any HTTPTransport)?
     var probe: MediaProbe = RustCore.probe
     var playbackCall: @Sendable (Data) async throws -> Data = RustCore.player
+    var controlCall: @Sendable (Data) async throws -> Data = RustCore.control
     var prepareNSig: (@Sendable (String) async -> Void)?
     var clock = ClientClock.live
     var supportsAV1 = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
@@ -38,6 +39,8 @@ struct ClientEnvironment: Sendable {
 /// All state is confined to this actor: the signed-in accounts, the visitor data YouTube
 /// last sent back, and the values the TV player page provides.
 actor TVClientCore: YouTubeTVClient {
+    private let clientID = UUID()
+    private let controlCall: @Sendable (Data) async throws -> Data
     private let store: any SessionStore
     private let oauth: OAuthClient
     private let transport: any HTTPTransport
@@ -71,7 +74,7 @@ actor TVClientCore: YouTubeTVClient {
     /// The tracking values of the last playback answer for each video, by account turn.
     private var playbackTracking: [String: (tracking: YouTubeTVWatchTracking, turn: Int, at: Date)] = [:]
     private var playbackTasks: [String: (turn: Int, task: Task<YouTubeTVPlayback, Error>)] = [:]
-    private enum PlaybackRoute { case standard, anonymousSABR, anonymousDirect, signedInLegacy }
+    private enum PlaybackRoute { case standard, anonymousSABR, anonymousDirect, signedInRefresh, signedInLegacy }
     private typealias Resolution = (playback: YouTubeTVPlayback, recovery: PlaybackRoute?)
     private var playbackCache: [String: (result: Resolution, turn: Int, at: Date)] = [:]
     private var playbackRecovery: [String: (route: PlaybackRoute, turn: Int)] = [:]
@@ -116,6 +119,7 @@ actor TVClientCore: YouTubeTVClient {
         self.preferAnonymousSABR = configuration.preferAnonymousSABR
         self.startupSelection = configuration.startupSelection
         self.playbackCall = environment.playbackCall
+        self.controlCall = environment.controlCall
         self.prepareNSig = environment.prepareNSig
         self.oauth = OAuthClient(
             transport: transport,
@@ -316,7 +320,17 @@ actor TVClientCore: YouTubeTVClient {
     // MARK: - Personal content
 
     func homeFeed() async throws -> YouTubeTVPage {
-        try await protectedPage(body: ["browseId": TVClient.BrowseID.home])
+        guard let accountID = store.loadActiveAccountID() else { throw YouTubeTVError.notSignedIn }
+        let viewer = HomeViewer(clientID: clientID, accountID: accountID, turn: accountTurn)
+        return try await homePage(["browseId": TVClient.BrowseID.home], viewer: viewer)
+    }
+
+    private func homePage(_ body: [String: String], viewer: HomeViewer) async throws -> YouTubeTVPage {
+        guard viewer.clientID == clientID else { throw YouTubeTVError.notSignedIn }
+        let session = try await session(of: viewer.accountID, inTurn: viewer.turn)
+        let json = try await rustCallRefreshing(.browse, body: body, session: session, expectedAccountID: viewer.accountID)
+        try requireInUse(viewer.accountID, inTurn: viewer.turn)
+        return PageParser.page(from: json, command: .browse, homeViewer: viewer)
     }
 
     func subscriptions() async throws -> YouTubeTVPage {
@@ -411,6 +425,9 @@ actor TVClientCore: YouTubeTVClient {
     }
 
     func loadMore(_ continuation: YouTubeTVContinuation) async throws -> YouTubeTVPage {
+        if let viewer = continuation.homeViewer {
+            return try await homePage(["continuation": continuation.request.token], viewer: viewer)
+        }
         let json = try await personalCall(continuation.request.command, body: ["continuation": continuation.request.token])
         return page(from: json, command: continuation.request.command)
     }
@@ -467,7 +484,7 @@ actor TVClientCore: YouTubeTVClient {
         if let session {
             request["credential"] = coreCredential(session)
         }
-        let json = try RustCore.object(from: try await RustCore.control(try JSONSerialization.data(withJSONObject: request)))
+        let json = try RustCore.object(from: try await controlCall(try JSONSerialization.data(withJSONObject: request)))
         if let visitor = json["responseContext"]["visitorData"].string, !visitor.isEmpty {
             visitorData = visitor
         }
@@ -575,7 +592,23 @@ actor TVClientCore: YouTubeTVClient {
         defer {
             if !Task.isCancelled, playbackTasks[videoID]?.turn == turn { playbackTasks[videoID] = nil }
         }
-        let result = try await resolvePlayback(videoID: videoID, turn: turn, route: route)
+        var nextRoute = route
+        if let cached = cachedPlayback(videoID: videoID) {
+            // tvOS can suspend the listener while the playback is still cached.
+            // Core restores its own port locally when possible. Keep this check
+            // inside the shared task so concurrent callers join one recovery.
+            guard let url = cached.hlsManifest?.url, url.host == "127.0.0.1",
+                  url.path.hasPrefix("/d/") else { return cached }
+            let request = try JSON.parserRequest("delivery_status", json: nil, fields: ["url": url.absoluteString])
+            let status = try RustCore.object(from: try await playbackCall(request))
+            noteListener(status)
+            try Task.checkCancellation()
+            guard accountTurn == turn else { throw YouTubeTVError.notSignedIn }
+            if status["valid"].bool == true { return cached }
+            playbackCache[videoID] = nil
+            if cached.authorizedAccountID != nil { nextRoute = .signedInRefresh }
+        }
+        let result = try await resolvePlayback(videoID: videoID, turn: turn, route: nextRoute)
         try Task.checkCancellation()
         guard accountTurn == turn else { throw YouTubeTVError.notSignedIn }
         playbackCache[videoID] = (result, turn, clock.now())
@@ -589,7 +622,6 @@ actor TVClientCore: YouTubeTVClient {
     func playback(
         videoID: String, onFailure: @Sendable (YouTubeTVPlaybackFailure) -> Void
     ) async throws -> YouTubeTVPlayback {
-        if let cached = cachedPlayback(videoID: videoID) { return cached }
         do {
             return try await playbackTask(videoID: videoID).value
         } catch let failure as ResolutionFailure {
@@ -605,14 +637,15 @@ actor TVClientCore: YouTubeTVClient {
         do {
             try Task.checkCancellation()
             guard accountTurn == turn else { throw YouTubeTVError.notSignedIn }
-            let useAccount = playbackAccountPolicy != .anonymous && (route == .standard || route == .signedInLegacy)
+            let accountRetry = route == .signedInRefresh || route == .signedInLegacy
+            let useAccount = playbackAccountPolicy != .anonymous && (route == .standard || accountRetry)
             accountID = useAccount ? store.loadActiveAccountID() : nil
             let session = accountID.flatMap { store.loadSession(accountID: $0) }
-            // Select the preferred transport only on the first attempt. A recovery cannot
-            // redirect back to the transport that just failed.
+            if accountRetry && session == nil { throw YouTubeTVError.notSignedIn }
+            // A recovery belongs to the viewer who received the failed delivery.
             let preferSABR = route == .standard && session == nil && preferAnonymousSABR
             if preferSABR { recovery = .anonymousDirect }
-            let (playback, deliveryN) = try await rustPlayback(
+            let (resolved, deliveryN) = try await rustPlayback(
                 videoID: videoID,
                 session: session,
                 accountID: session == nil ? nil : accountID,
@@ -622,7 +655,9 @@ actor TVClientCore: YouTubeTVClient {
                 report: &report
             )
             try Task.checkCancellation()
+            var playback = resolved
             note("core", playback)
+            diagnostic?(deliveryN != nil ? "delivery: sabr" : "delivery: direct")
             guard accountTurn == turn else { throw YouTubeTVError.notSignedIn }
             // The account route can require a probe even when no watch tracking was issued.
             if report.authenticated == false, deliveryN == nil {
@@ -633,9 +668,10 @@ actor TVClientCore: YouTubeTVClient {
             }
             report.stage = .mediaProbe
             let result: MediaProbeResult
+            let startup = deliveryN == nil ? nil : startupSelection?(playback)
             if let deliveryN {
                 result = try await RustCore.probe(
-                    playback, n: deliveryN, startup: startupSelection?(playback), call: playbackCall
+                    playback, n: deliveryN, startup: startup, call: playbackCall
                 )
             } else {
                 result = try await probe(playback)
@@ -645,6 +681,14 @@ actor TVClientCore: YouTubeTVClient {
                 if result.attempts == 0 && deliveryN == nil { report.stage = .resolution }
                 report.httpStatus = result.status
                 throw YouTubeTVError.streamsUnavailable
+            }
+            // The selected files actually served both first fragments. An open failure
+            // after this point can be local to the delivery. Refresh that pair once
+            // before trying the slower signed-in direct files on another failure.
+            if let startup, result.kind == "sabr", let itag = result.itag,
+               playback.startupVideoID(for: startup) == itag {
+                playback.primedFiles = startup
+                if route == .standard, recovery == .signedInLegacy { recovery = .signedInRefresh }
             }
             try Task.checkCancellation()
             report.stage = .resolution
@@ -673,6 +717,12 @@ actor TVClientCore: YouTubeTVClient {
             }
             diagnostic?("playback source failed: core \(failure.stage.rawValue) \(failure.category.rawValue)")
             throw ResolutionFailure(original: error, report: failure)
+        }
+    }
+
+    private func noteListener(_ response: JSON) {
+        if let count = response["delivery_listener_restarts"].int {
+            diagnostic?("listener restarts: \(count)")
         }
     }
 
@@ -730,7 +780,7 @@ actor TVClientCore: YouTubeTVClient {
                 request["signed_in"] = true
             } else {
                 request["sabr"] = "host"
-                if playbackAccountPolicy == .anonymousFirst {
+                if playbackAccountPolicy == .anonymousFirst && route == .standard {
                     request["anonymous_first"] = true
                 } else {
                     request["signed_in"] = true
@@ -751,6 +801,7 @@ actor TVClientCore: YouTubeTVClient {
                 report.httpStatus = status
             }
             report.observe(json)
+            noteListener(json)
             // A legacy retry is still the same viewer's playback. Never cache
             // or report a guest result under an explicitly signed-in request.
             if request["signed_in"] as? Bool == true, report.authenticated != true {
@@ -778,8 +829,9 @@ actor TVClientCore: YouTubeTVClient {
             if report.playability == .ok {
                 if anonymous, delivery == nil || live { throw YouTubeTVError.streamsUnavailable }
                 // Watch tracking can be absent on signed-in answers. Only Core knows which
-                // route actually served the media. A recovery answer never gets a further retry.
-                if route == .standard, !live {
+                // route actually served the media. A fresh signed-in pair still has the
+                // signed-in direct route available if its probe or a later open fails.
+                if (route == .standard || route == .signedInRefresh), !live {
                     if report.authenticated == false { recovery = .anonymousSABR }
                     if authenticated, delivery != nil { recovery = .signedInLegacy }
                 }
@@ -1050,6 +1102,54 @@ actor TVClientCore: YouTubeTVClient {
 
     func removeFromWatchLater(videoID: String) async throws {
         try await controlAction("watch_later_remove", fields: ["video_id": videoID])
+    }
+
+    nonisolated func supportsRecommendationFeedback(for video: YouTubeTVVideo) -> Bool {
+        video.recommendationFeedback?.viewer.clientID == clientID
+    }
+
+    func markNotInterested(in video: YouTubeTVVideo, accountID: String) async throws -> Bool {
+        guard let feedback = video.recommendationFeedback else { return false }
+        let viewer = feedback.viewer
+        guard viewer.clientID == clientID, viewer.accountID == accountID else { throw YouTubeTVError.notSignedIn }
+        var session = try await session(of: accountID, inTurn: viewer.turn)
+        var action = feedback.action
+        var mayRenew = true
+        // One renewal across both requests. A rejected submission retries only the submission.
+        while true {
+            try Task.checkCancellation()
+            try requireInUse(accountID, inTurn: viewer.turn)
+            var request: [String: Any] = [
+                "config": coreConfig, "credential": coreCredential(session),
+                "client_version": clientVersion, "user_agent": HTTP.tvUserAgent,
+                "visitor_data": visitorData ?? "",
+            ]
+            switch action {
+            case .panel(let params):
+                request["type"] = "recommendation_menu"
+                request["panel_params"] = params
+            case .direct(let token):
+                request["type"] = "not_interested"
+                request["feedback_token"] = token
+            }
+            let data = try await controlCall(JSONSerialization.data(withJSONObject: request))
+            try requireInUse(accountID, inTurn: viewer.turn)
+            do {
+                let result = try RustCore.object(from: data)
+                switch action {
+                case .panel:
+                    guard let token = result["feedback_token"].string, !token.isEmpty else { return false }
+                    action = .direct(token)
+                case .direct:
+                    guard result["processed"].bool == true else { throw YouTubeTVError.invalidResponse }
+                    return true
+                }
+            } catch YouTubeTVError.requestFailed(401, _) where mayRenew {
+                mayRenew = false
+                try Task.checkCancellation()
+                session = try await renewSession(accountID: accountID)
+            }
+        }
     }
 
     private func controlAction(

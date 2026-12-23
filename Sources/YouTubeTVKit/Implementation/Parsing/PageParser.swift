@@ -41,13 +41,19 @@ enum PageParser {
     ]
 
     private struct Sink {
+        let homeViewer: HomeViewer?
         var items: [YouTubeTVItem] = []
         var tokens: [String] = []
+
+        func continuation(_ command: InnerTubeCommand) -> YouTubeTVContinuation? {
+            guard let token = tokens.first else { return nil }
+            return YouTubeTVContinuation(request: ContinuationRequest(command: command, token: token), homeViewer: homeViewer)
+        }
     }
 
-    static func page(from response: JSON, command: InnerTubeCommand) -> YouTubeTVPage {
+    static func page(from response: JSON, command: InnerTubeCommand, homeViewer: HomeViewer? = nil) -> YouTubeTVPage {
         var sections: [YouTubeTVSection] = []
-        var loose = Sink()
+        var loose = Sink(homeViewer: homeViewer)
         for root in roots {
             walk(response[root], command: command, sections: &sections, sink: &loose)
         }
@@ -66,18 +72,13 @@ enum PageParser {
             sections[0] = YouTubeTVSection(
                 title: nil,
                 items: sections[0].items,
-                continuation: continuation(loose.tokens.first, command)
+                continuation: loose.continuation(command)
             )
         }
         return YouTubeTVPage(
             sections: sections,
-            pageContinuation: continuation(isFlatList ? nil : loose.tokens.first, command)
+            pageContinuation: isFlatList ? nil : loose.continuation(command)
         )
-    }
-
-    private static func continuation(_ token: String?, _ command: InnerTubeCommand) -> YouTubeTVContinuation? {
-        guard let token else { return nil }
-        return YouTubeTVContinuation(request: ContinuationRequest(command: command, token: token))
     }
 
     private static func walk(_ node: JSON, command: InnerTubeCommand, sections: inout [YouTubeTVSection], sink: inout Sink) {
@@ -101,7 +102,7 @@ enum PageParser {
         }
         if node.hasKey("shelfRenderer") {
             let shelf = node["shelfRenderer"]
-            var inner = Sink()
+            var inner = Sink(homeViewer: sink.homeViewer)
             walk(shelf["content"], command: command, sections: &sections, sink: &inner)
             let header = shelf["headerRenderer"]["shelfHeaderRenderer"]
             let title = [shelf["title"], header["title"], header["avatarLockup"]["avatarLockupRenderer"]["title"]]
@@ -111,7 +112,7 @@ enum PageParser {
             sections.append(YouTubeTVSection(
                 title: title,
                 items: inner.items,
-                continuation: continuation(inner.tokens.first, command)
+                continuation: inner.continuation(command)
             ))
             return
         }
@@ -133,7 +134,7 @@ enum PageParser {
         if node.hasKey("continuation"), let token = continuationToken(node["continuation"]) {
             sink.tokens.append(token)
         }
-        if let item = ItemParser.item(in: node) {
+        if let item = ItemParser.item(in: node, homeViewer: sink.homeViewer) {
             sink.items.append(item)
             return
         }

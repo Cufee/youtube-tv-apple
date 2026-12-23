@@ -19,15 +19,19 @@ enum ItemParser {
     ]
 
     /// The item a list entry directly represents.
-    static func item(in entry: JSON) -> YouTubeTVItem? {
+    static func item(in entry: JSON, homeViewer: HomeViewer? = nil) -> YouTubeTVItem? {
         for key in itemKeys {
             let node = entry[key]
             guard !node.isNull, let item = parse(node, key: key) else { continue }
-            guard case .video(var video) = item,
-                  let signals = try? RustCore.cardSignals(renderer: key, node: node, videoID: video.id) else { return item }
-            video.contentKind = signals.contentKind
-            video.access = signals.access
-            video.isPlayable = signals.isPlayable
+            guard case .video(var video) = item else { return item }
+            if key == "tileRenderer", let homeViewer {
+                video.recommendationFeedback = RecommendationFeedback(tile: node, viewer: homeViewer)
+            }
+            if let signals = try? RustCore.cardSignals(renderer: key, node: node, videoID: video.id) {
+                video.contentKind = signals.contentKind
+                video.access = signals.access
+                video.isPlayable = signals.isPlayable
+            }
             return .video(video)
         }
         return nil

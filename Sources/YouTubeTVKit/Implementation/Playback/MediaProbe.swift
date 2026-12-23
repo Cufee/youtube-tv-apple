@@ -4,6 +4,8 @@ struct MediaProbeResult: Decodable, Sendable {
     let served: Bool
     let status: Int?
     let attempts: Int
+    var kind: String? = nil
+    var itag: String? = nil
 }
 
 extension URL {
@@ -66,9 +68,7 @@ extension RustCore {
             "timeout_ms": 25_000,
         ]
         fields["n"] = n
-        if n != nil, let startup, startup.video != startup.audio,
-           playback.formats.contains(where: { $0.content == .videoOnly && $0.url == startup.video }),
-           playback.formats.contains(where: { $0.content == .audioOnly && $0.url == startup.audio }) {
+        if n != nil, let startup, playback.startupVideoID(for: startup) != nil {
             fields["sabr_startup"] = [
                 "video_url": startup.video.absoluteString,
                 "audio_url": startup.audio.absoluteString,
@@ -82,5 +82,13 @@ extension RustCore {
         } catch where n != nil && authRequired {
             throw YouTubeTVError.notSignedIn
         }
+    }
+}
+
+extension YouTubeTVPlayback {
+    func startupVideoID(for files: (video: URL, audio: URL)) -> String? {
+        guard files.video != files.audio,
+              formats.contains(where: { $0.content == .audioOnly && $0.url == files.audio }) else { return nil }
+        return formats.first { $0.content == .videoOnly && $0.url == files.video }?.id
     }
 }

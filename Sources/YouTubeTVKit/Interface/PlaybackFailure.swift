@@ -48,7 +48,7 @@ public struct YouTubeTVPlaybackFailure: Sendable, Equatable {
     public internal(set) var resolvedCount: Int?
 }
 
-public extension YouTubeTVClient {
+public extension YouTubeTVPlaybackClient {
     // Other client implementations can report the category even without player observations.
     func playback(
         videoID: String, onFailure: @Sendable (YouTubeTVPlaybackFailure) -> Void

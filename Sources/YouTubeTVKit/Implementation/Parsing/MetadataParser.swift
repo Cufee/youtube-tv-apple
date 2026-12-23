@@ -1,6 +1,6 @@
 import Foundation
 
-public extension YouTubeTVClient {
+public extension YouTubeTVMetadataClient {
     func videoMetadata(id: String) async throws -> YouTubeTVVideoMetadata {
         try await videoMetadata(id: id, parts: [])
     }
