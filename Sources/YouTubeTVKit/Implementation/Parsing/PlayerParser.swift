@@ -174,8 +174,17 @@ enum PlayerParser {
 
         let details = response["videoDetails"]
         let streaming = response["streamingData"]
+        var expiresAt = now.addingTimeInterval(streaming["expiresInSeconds"].double ?? 21_540)
         let hlsManifest = streaming["hlsManifestUrl"].url.map {
-            YouTubeTVHLSManifest(url: transformURL($0))
+            guard $0 == response["delivery_manifest_url"].url else {
+                return YouTubeTVHLSManifest(url: transformURL($0))
+            }
+            if let expiry = response["delivery_expires_at"].double {
+                expiresAt = min(expiresAt, Date(timeIntervalSince1970: expiry))
+            }
+            return YouTubeTVHLSManifest(
+                url: $0, maxHeight: response["delivery_max_height"].int, maxFPS: response["delivery_max_fps"].double
+            )
         }
         var formats = Self.formats(in: streaming["formats"], content: .progressive, solvedSignatures: solvedSignatures, transformURL: transformURL)
             + Self.formats(in: streaming["adaptiveFormats"], content: nil, solvedSignatures: solvedSignatures, transformURL: transformURL)
@@ -214,7 +223,7 @@ enum PlayerParser {
             storyboardSpec: response["storyboards"]["playerStoryboardSpecRenderer"]["spec"].string,
             // The stream server expects the same client that asked for the stream.
             requestHeaders: ["User-Agent": userAgent],
-            expiresAt: now.addingTimeInterval(streaming["expiresInSeconds"].double ?? 21_540),
+            expiresAt: expiresAt,
             watchTracking: watchTracking,
             // YouTube names the account's watch only in an answer it gave the account.
             authorizedAccountID: watchTracking == nil ? nil : authorizedAccountID

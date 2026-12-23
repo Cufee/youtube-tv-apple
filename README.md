@@ -30,10 +30,9 @@ let playback = try await client.playback(videoID: videoID)
 let asset = try playback.makeAVAsset()
 ```
 
-Use `makeAVAsset()` for both local and remote manifests. Core can start fetching the first
-segment while the player opens its local manifest. A loopback URL works only in the running
-app. Don't save or share it. Keep `playback` alive while playing so it retains any fallback
-resource loader.
+Use `makeAVAsset()` for both local and remote manifests. A loopback URL works only in the
+running app. Don't save or share it. Keep `playback` alive while playing so it retains any
+fallback resource loader. Resolve again after `playback.expiresAt`.
 
 Reuse your `AVPlayer` and attach `AVPlayerItem(asset: asset)` as soon as you know which stream
 to play. If you only need variants for the quality menu, load them from the same asset while

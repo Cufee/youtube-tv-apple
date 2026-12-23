@@ -423,6 +423,23 @@ final class ParsingTests: XCTestCase {
         XCTAssertEqual(playback.captions[0].id, ".en")
     }
 
+    func testDeliveryCannotOutliveItsManifestOrSource() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let address = "http://127.0.0.1:1234/d/example/master.m3u8"
+        for seconds in [300, 7200] {
+            let answer = JSON(data: jsonData([
+                "playabilityStatus": ["status": "OK"],
+                "streamingData": ["hlsManifestUrl": address, "expiresInSeconds": String(seconds)],
+                "delivery_manifest_url": address, "delivery_max_height": 2160, "delivery_max_fps": 59.94,
+                "delivery_expires_at": 1_800_001_800,
+            ]))
+            let playback = try PlayerParser.playback(from: answer, now: now)
+            XCTAssertEqual(playback.expiresAt, now.addingTimeInterval(seconds == 300 ? 300 : 1800))
+            XCTAssertEqual(playback.hlsManifest?.maxHeight, 2160)
+            XCTAssertEqual(playback.hlsManifest?.maxFPS, 59.94)
+        }
+    }
+
     func testStreamsWithoutDirectURLsAreUnavailable() {
         XCTAssertThrowsError(try PlayerParser.playback(from: fixtureJSON("player_sabr_only"), now: Date())) { error in
             XCTAssertEqual(error as? YouTubeTVError, .streamsUnavailable)

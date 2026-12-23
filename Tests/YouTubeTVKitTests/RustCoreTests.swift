@@ -102,14 +102,14 @@ final class RustCoreTests: XCTestCase {
     }
 
     private func deliveryOrigin() throws -> LoopbackHTTPServer {
-        // The two sidx entries identify different offsets, lengths and durations in each track.
-        let index: [UInt32] = [56, 0x73696478, 0, 1, 1000, 0, 0, 2, 16, 250_000, 0, 32, 350_000, 0]
-        let sidx = index.map(\.bigEndian).withUnsafeBytes { Data($0) }
         let tracks: [String: UInt8] = ["/track-0": 1, "/track-1": 2, "/track-2": 3, "/track-3": 4, "/track-4": 5]
         return try LoopbackHTTPServer { path, _ in
             guard let marker = tracks[path] else { return LoopbackHTTPResponse(status: 404) }
-            let header = Data(repeating: marker, count: 8) + sidx
-            return LoopbackHTTPResponse(body: header + Data(repeating: marker, count: 16) + Data(repeating: marker + 4, count: 32))
+            // The two audio tracks share itag 140 but have different fragment boundaries.
+            let first: UInt32 = path == "/track-3" ? 24 : 16
+            let index: [UInt32] = [56, 0x73696478, 0, 1, 1000, 0, 0, 2, first, 250_000, 0, 48 - first, 350_000, 0]
+            let header = Data(repeating: marker, count: 8) + index.map(\.bigEndian).withUnsafeBytes { Data($0) }
+            return LoopbackHTTPResponse(body: header + Data(repeating: marker, count: 48))
         }
     }
 
@@ -128,14 +128,29 @@ final class RustCoreTests: XCTestCase {
         let first = try await client.playback(videoID: "v1")
         let url = try first.makeAVAsset().url
         XCTAssertEqual(url.host, "127.0.0.1")
+        XCTAssertEqual(first.hlsManifest?.maxHeight, 2160)
         for id in 2...17 {
             _ = try await client.playback(videoID: "v\(id)")
         }
         let cached = try await client.playback(videoID: "v1")
         XCTAssertEqual(try cached.makeAVAsset().url, url)
+        let status = try RustCore.object(from: try await RustCore.player(jsonData([
+            "type": "delivery_status", "url": url.absoluteString,
+        ])))
+        XCTAssertEqual(status["valid"].bool, true)
+        XCTAssertEqual(status["expires_at"].double, cached.expiresAt.timeIntervalSince1970)
+        let probe = try RustCore.object(from: try await RustCore.player(jsonData([
+            "type": "probe", "playback": ["video_id": "v1", "hls_manifest_url": url.absoluteString, "formats": [], "is_live": false],
+        ])))
+        XCTAssertEqual(probe["kind"].string, "delivery_source")
+        XCTAssertEqual(probe["served"].bool, true)
         let (data, response) = try await URLSession.shared.data(from: url)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
-        XCTAssertTrue(data.starts(with: "#EXTM3U".utf8))
+        let master = String(decoding: data, as: UTF8.self)
+        let variants = master.split(separator: "\n").filter { $0.hasPrefix("#EXT-X-STREAM-INF:") }
+        XCTAssertEqual(variants.compactMap { $0.firstMatch(of: /RESOLUTION=\d+x(\d+)/)?.1 }, ["2160", "1080", "720"])
+        XCTAssertTrue(try XCTUnwrap(variants.first).contains("av01"))
+        XCTAssertTrue(try XCTUnwrap(variants.dropFirst().first).contains("avc1"))
     }
 
     func testCoreDeliveryKeepsQualityAndLanguageChoicesOnThePlayerAsset() async throws {
@@ -177,6 +192,7 @@ final class RustCoreTests: XCTestCase {
         for (language, marker) in [("en", UInt8(2)), ("es", 4)] {
             let entry = try XCTUnwrap(audio.first { $0.contains("LANGUAGE=\"\(language)\"") })
             XCTAssertTrue(entry.contains("GROUP-ID=\"\(group)\""))
+            XCTAssertEqual(entry.contains("DEFAULT=YES"), language == "en")
             let path = try XCTUnwrap(entry.firstMatch(of: /URI="([^"]+)"/)?.1)
             children[marker] = try XCTUnwrap(URL(string: String(path), relativeTo: url))
         }
@@ -189,15 +205,21 @@ final class RustCoreTests: XCTestCase {
         for (marker, child) in children {
             let lines = String(decoding: try await fetch(child), as: UTF8.self).split(separator: "\n")
             let map = try XCTUnwrap(lines.first { $0.hasPrefix("#EXT-X-MAP:") })
-            let path = try XCTUnwrap(map.firstMatch(of: /URI="([^"]+)"/)?.1)
-            let initialization = try await fetch(XCTUnwrap(URL(string: String(path), relativeTo: child)))
-            XCTAssertEqual(initialization, Data(repeating: marker, count: 8))
-            let paths = lines.filter { !$0.hasPrefix("#") }
-            XCTAssertEqual(paths.count, 2)
-            for (path, expected) in zip(paths, [Data(repeating: marker, count: 16), Data(repeating: marker + 4, count: 32)]) {
-                let segment = try await fetch(XCTUnwrap(URL(string: String(path), relativeTo: child)))
-                XCTAssertEqual(segment, expected)
-            }
+            let source = media.baseURL.appendingPathComponent("track-\(marker - 1)")
+            XCTAssertTrue(map.contains("URI=\"\(source.absoluteString)\""))
+            XCTAssertTrue(map.contains("BYTERANGE=\"8@0\""))
+            XCTAssertEqual(lines.filter { !$0.hasPrefix("#") }.map(String.init), [source.absoluteString, source.absoluteString])
+            let ranges = lines.compactMap { $0.firstMatch(of: /#EXT-X-BYTERANGE:(\d+@\d+)/)?.1 }
+            XCTAssertEqual(ranges, marker == 4 ? ["24@64", "24@88"] : ["16@64", "32@80"])
+            let segment = try XCTUnwrap(lines.first { !$0.hasPrefix("#") })
+            let target = try XCTUnwrap(URL(string: String(segment)))
+            guard target == source else { throw URLError(.badURL) }
+            var request = URLRequest(url: target)
+            let length = marker == 4 ? 24 : 16
+            request.setValue("bytes=64-\(63 + length)", forHTTPHeaderField: "Range")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 206)
+            XCTAssertEqual(data, Data(repeating: marker, count: length))
         }
     }
 

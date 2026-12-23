@@ -139,8 +139,8 @@ public protocol YouTubeTVClient: Sendable {
     /// A video's HLS manifest, the streams that can be played directly, and its captions.
     /// Works signed in and signed out.
     ///
-    /// Core can prefetch media in the background. When playback needs the account,
-    /// the client checks that the selected media is being served before returning it.
+    /// When playback needs the account, the client checks that the selected media
+    /// is being served before returning it.
     func playback(videoID: YouTubeTVVideo.ID) async throws -> YouTubeTVPlayback
 
     /// Reports the terminal failure to this caller before rethrowing the original error.
@@ -754,7 +754,7 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
     public let storyboardSpec: String?
     /// HTTP headers to send when loading the manifest, the streams and the captions.
     public let requestHeaders: [String: String]
-    /// Time after which the stream URLs stop working.
+    /// Resolve again after this time. The local manifest can expire before its streams.
     public let expiresAt: Date
     /// The values YouTube credits a watch of this video to the active account by, from the answer
     /// that also served these streams. Nil when nobody is signed in or YouTube issued none.
