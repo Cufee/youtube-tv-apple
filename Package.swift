@@ -10,14 +10,14 @@ let package = Package(
     targets: [
         .binaryTarget(
             name: "YouTubeTVCore",
-            url: "https://github.com/Cufee/youtube-tv-core/releases/download/v0.9.14/YouTubeTVCore-0.9.14.xcframework.zip",
-            checksum: "046292235b3be8d57bbf0eadf361e04786760991b70feb1e4e99a8bc5ba41e99"
+            url: "https://github.com/Cufee/youtube-tv-core/releases/download/v0.9.17/YouTubeTVCore-0.9.17.xcframework.zip",
+            checksum: "89cc096176700d8e1dc975e7e97e9484b2dc917570d54a48c1b3e2f696f81707"
         ),
         .target(
             name: "YouTubeTVKit",
             dependencies: ["YouTubeTVCore"],
             path: "Sources/YouTubeTVKit",
-            resources: [.copy("Resources/NSig")],
+            resources: [.copy("Resources/NSig"), .copy("Resources/Notices")],
             linkerSettings: [
                 .linkedFramework("JavaScriptCore")
             ]

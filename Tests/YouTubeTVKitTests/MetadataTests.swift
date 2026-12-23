@@ -19,15 +19,23 @@ final class MetadataTests: XCTestCase {
             authBaseURL: URL(string: "http://127.0.0.1:\(server.port)/oauth")!,
             apiBaseURL: URL(string: "http://127.0.0.1:\(server.port)/fixture/youtubei/v1/")!
         ))
-        let watch = #"<script>var ytInitialPlayerResponse = {"microformat":{"playerMicroformatRenderer":{"publishDate":"2026-01-02"}}};</script>"#
+        let watch = #"""
+        <script>var ytInitialPlayerResponse = {
+          "videoDetails":{"videoId":"\#(videoID)","lengthSeconds":"95","shortDescription":"0:00 Start\n0:17 Middle\n1:02 Finish"},
+          "microformat":{"playerMicroformatRenderer":{"publishDate":"2026-01-02"}}
+        };</script>
+        """#
         let video = try await client.parseVideo(json: jsonData(player), html: watch)
         XCTAssertEqual(video.id, videoID)
         XCTAssertEqual(video.publishedDate, "2026-01-02")
+        XCTAssertEqual(video.chapters.map(\.title), ["Start", "Middle", "Finish"])
         let playerOnly = try await client.parseVideo(json: jsonData(player), html: watch, parts: [.player])
         XCTAssertNil(playerOnly.publishedDate)
+        XCTAssertTrue(playerOnly.chapters.isEmpty)
         XCTAssertEqual(playerOnly.sources, ["player"])
-        let chapters = try await client.parseVideo(json: jsonData(player), parts: [.chapters])
+        let chapters = try await client.parseVideo(json: jsonData(player), html: watch, parts: [.chapters])
         XCTAssertNil(chapters.title)
+        XCTAssertEqual(chapters.chapters.map(\.endSeconds), [17, 62, 95])
         let refusal = jsonData(["playabilityStatus": ["status": "UNPLAYABLE", "messages": ["Private video"]]])
         let unavailable = try await client.parseVideo(json: refusal, videoID: videoID)
         XCTAssertEqual(unavailable.id, videoID)
@@ -140,6 +148,24 @@ final class MetadataTests: XCTestCase {
         XCTAssertEqual(details.relatedCards, cards)
         XCTAssertTrue(YouTubeTVChannelPage(channel: channel, page: page).uploadCards.isEmpty)
         XCTAssertTrue(YouTubeTVVideoDetails(videoID: videoID, title: "Example", related: page).relatedCards.isEmpty)
+    }
+
+    func testReplayUsesTheTimestampAndKindOnlyFromTheMatchingPage() async throws {
+        let client = World().client
+        let player = jsonData(["playabilityStatus": ["status": "OK"], "videoDetails": ["videoId": videoID]])
+        let page = #"""
+        <head><link rel="canonical" href="https://www.youtube.com/shorts/\#(videoID)">
+        <meta itemprop="datePublished" content="2026-01-01T02:30:00+02:30"></head>
+        """#
+        let video = try await client.parseVideo(json: player, html: page)
+        XCTAssertEqual(video.publishedAt, Date(timeIntervalSince1970: 1_767_225_600))
+        XCTAssertEqual(video.contentKind.kind, "short")
+        XCTAssertEqual(video.contentKind.source, "shorts_url")
+
+        let other = page.replacingOccurrences(of: videoID, with: "01234567890")
+        let unmatched = try await client.parseVideo(json: player, html: other)
+        XCTAssertNil(unmatched.publishedDate)
+        XCTAssertEqual(unmatched.contentKind.kind, "unknown")
     }
 
     func testSignedInVideoKeepsChaptersWithoutDurationAndSkipsWatchPage() async throws {

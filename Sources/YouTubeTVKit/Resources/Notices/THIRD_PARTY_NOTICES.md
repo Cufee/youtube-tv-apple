@@ -1,6 +1,6 @@
 # Third-party notices
 
-The following projects are bundled in `solver-js/`:
+The following projects are bundled in `Resources/NSig/`:
 
 ## yt-dlp EJS solver
 
