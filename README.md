@@ -48,9 +48,10 @@ let related = details.relatedCards
 ```
 
 Swift passes `parts` and the supplied pages to Core. See the
-[Core README](https://github.com/Cufee/youtube-tv-core/blob/main/core/README.md) and
-[C header](https://github.com/Cufee/youtube-tv-core/blob/main/core/include/youtube_tv_core.h)
-for source selection and fallback rules. During playback,
+[Core README](https://github.com/Cufee/youtube-tv-core/blob/v0.9.3/core/README.md)
+for source selection and fallback rules and the
+[C header](https://github.com/Cufee/youtube-tv-core/blob/v0.9.3/core/include/youtube_tv_core.h)
+for the underlying entry points. During playback,
 `playback.metadata` reads the same player answer locally. Use `metadata?.storyboard` for expanded
 sheets and `metadata?.chapters` for sprite crops. A missing duration does not remove chapters.
 `publishedDate` preserves a date without inventing a time. Use `contentKind.kind` and `.source`
@@ -118,8 +119,9 @@ Tests use scripted transports and loopback servers; no account credentials are r
 network tests are opt-in.
 
 `YouTubeTV.client(_:)` is a live client. For loopback tests set `authBaseURL` to the OAuth root
-and `apiBaseURL` to the fixture root followed by `/youtubei/v1`. The API root also serves Core
-requests, watch reports, TV pages and player scripts. Use trusted endpoints and a unique
+and `apiBaseURL` to the fixture root followed by `/youtubei/v1`. Swift uses the API path as given.
+As of 0.5.0, Core sends authenticated requests to the same site, appending `/youtubei/v1` if
+absent. The site also serves watch reports, TV pages and player scripts. Use trusted endpoints and a unique
 `keychainServiceName` so tests cannot send saved credentials. `urlSession` controls only Swift
 requests. Media URLs in responses and redirects can still point elsewhere.
 

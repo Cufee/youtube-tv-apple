@@ -1,7 +1,7 @@
 import Foundation
 import AVFoundation
 
-/// Endpoints a client needs besides the ones in `YouTubeTVConfiguration`.
+/// Services used by the Swift adapter.
 struct ClientEnvironment: Sendable {
     var transport: (any HTTPTransport)?
     var clock = ClientClock.live
@@ -105,7 +105,7 @@ actor TVClientCore: YouTubeTVClient {
         let root = site.absoluteString.hasSuffix("/") ? String(site.absoluteString.dropLast()) : site.absoluteString
         // Core appends /youtubei/v1 to auth_base_url. Swift handles OAuth separately.
         self.coreConfig = ["auth_base_url": root, "site_base_url": root]
-        self.api = InnerTubeAPI(baseURL: hasAPIPath ? apiURL : site.appendingPathComponent("youtubei/v1"))
+        self.api = InnerTubeAPI(baseURL: apiURL)
         self.tvAppPageURL = site.appendingPathComponent("tv")
         self.tvAppSiteURL = site
         self.clock = environment.clock

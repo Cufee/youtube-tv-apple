@@ -111,7 +111,7 @@ final class RustCoreTests: XCTestCase {
         ), accountID: "page:jane")
 
         XCTAssertEqual(world.store.loadSession(accountID: "page:jane")?.accessToken, "Access-2")
-        XCTAssertEqual(world.transport.requests(path: "o/oauth2/token").count, 1)
+        XCTAssertEqual(world.transport.requests.compactMap { $0.url?.absoluteString }, ["https://auth.test/o/oauth2/token"])
         XCTAssertEqual(server.authorizations, ["Bearer Access-1", "Bearer Access-2"])
     }
 }

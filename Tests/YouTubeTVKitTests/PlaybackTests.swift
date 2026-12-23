@@ -99,6 +99,10 @@ final class PlaybackTests: XCTestCase {
 
         let playback = try await client.playback(videoID: "v1")
 
+        let site = "http://127.0.0.1:\(server.port)"
+        XCTAssertEqual(world.transport.requests.prefix(2).compactMap { $0.url?.absoluteString }, [
+            "\(site)/tv", "\(site)/s/player/abc12345/tv-player-ias.vflset/tv-player-ias.js",
+        ])
         XCTAssertEqual(playback.formats.map(\.id), ["140", "18", "137"])
         XCTAssertEqual(playback.authorizedAccountID, "page:jane")
         XCTAssertTrue(playback.formats.contains { $0.url.absoluteString.contains("n=solved") })
