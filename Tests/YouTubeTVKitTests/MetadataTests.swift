@@ -183,12 +183,12 @@ final class MetadataTests: XCTestCase {
             ]],
             "streamingData": ["hlsManifestUrl": World.manifestURL],
         ]
-        let server = try RustHTTPServer(answers: [200], bodies: [player])
+        let server = try RustHTTPServer(answers: [404, 200], bodies: [[:], player])
         defer { withExtendedLifetime(server) {} }
         let client: any YouTubeTVClient = world.coreClient(server)
         let video = try await client.videoMetadata(id: videoID, parts: [.player])
 
-        XCTAssertEqual(server.paths, ["/youtubei/v1/player?prettyPrint=false"])
+        XCTAssertEqual(server.paths, ["/tv", "/youtubei/v1/player?prettyPrint=false"])
         XCTAssertTrue(video.authenticated)
         XCTAssertEqual(video.sources, ["player"])
         XCTAssertEqual(video.title, "An example")
