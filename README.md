@@ -100,6 +100,12 @@ swift test
 Tests use scripted transports and loopback servers; no account credentials are required. Live
 network tests are opt-in.
 
+`YouTubeTV.client(_:)` is a live client. Overriding `urlSession`, `authBaseURL` and `apiBaseURL`
+does **not** isolate the portable core's network calls. For offline replay, supply a scripted
+`YouTubeTVClient` and use `parseCards(json:)` on local data. Keep HTTPS artwork URLs and positive
+dimensions in the input. Map the parsed URLs to local assets before loading them and reject
+unmapped URLs. Preserve sprite crops when routing storyboard images.
+
 ## Platform support
 
 tvOS 16+, iOS 16+, and macOS 13+ on Apple Silicon. Codec support depends on the device and selected

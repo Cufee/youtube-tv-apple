@@ -14,8 +14,10 @@ public enum YouTubeTV {
 }
 
 /// Optional overrides for a client. `.standard` needs no setup.
+/// The portable core uses its own network transport. These overrides do not isolate a live
+/// client for offline tests; use a scripted `YouTubeTVClient` instead.
 public struct YouTubeTVConfiguration: Sendable {
-    /// Session used for every request.
+    /// Session for requests issued by the Swift adapter.
     public var urlSession: URLSession
     /// Keychain service that holds sign-in sessions, one per account.
     public var keychainServiceName: String
