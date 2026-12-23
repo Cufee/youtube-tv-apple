@@ -754,7 +754,7 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
     public let storyboardSpec: String?
     /// HTTP headers to send when loading the manifest, the streams and the captions.
     public let requestHeaders: [String: String]
-    /// Resolve again after this time. The local manifest can expire before its streams.
+    /// After this time, resolve again before starting a new playback session.
     public let expiresAt: Date
     /// The values YouTube credits a watch of this video to the active account by, from the answer
     /// that also served these streams. Nil when nobody is signed in or YouTube issued none.

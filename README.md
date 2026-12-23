@@ -32,7 +32,8 @@ let asset = try playback.makeAVAsset()
 
 Use `makeAVAsset()` for both local and remote manifests. A loopback URL works only in the
 running app. Don't save or share it. Keep `playback` alive while playing so it retains any
-fallback resource loader. Resolve again after `playback.expiresAt`.
+fallback resource loader. After `playback.expiresAt`, resolve again before starting a new
+session. You don't need to interrupt a video that's already playing.
 
 Reuse your `AVPlayer` and attach `AVPlayerItem(asset: asset)` as soon as you know which stream
 to play. If you only need variants for the quality menu, load them from the same asset while
