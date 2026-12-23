@@ -101,15 +101,45 @@ final class RustCoreTests: XCTestCase {
         return splitPlayer
     }
 
-    func testCoreDeliveryKeepsQualityAndLanguageChoicesOnThePlayerAsset() async throws {
+    private func deliveryOrigin() throws -> LoopbackHTTPServer {
         // The two sidx entries identify different offsets, lengths and durations in each track.
         let index: [UInt32] = [56, 0x73696478, 0, 1, 1000, 0, 0, 2, 16, 250_000, 0, 32, 350_000, 0]
-        let header = Data(count: 8) + index.map(\.bigEndian).withUnsafeBytes { Data($0) }
-        let tracks: [String: UInt8] = ["/track-0": 1, "/track-1": 2, "/track-2": 3, "/track-3": 4]
-        let media = try LoopbackHTTPServer { path, _ in
+        let sidx = index.map(\.bigEndian).withUnsafeBytes { Data($0) }
+        let tracks: [String: UInt8] = ["/track-0": 1, "/track-1": 2, "/track-2": 3, "/track-3": 4, "/track-4": 5]
+        return try LoopbackHTTPServer { path, _ in
             guard let marker = tracks[path] else { return LoopbackHTTPResponse(status: 404) }
+            let header = Data(repeating: marker, count: 8) + sidx
             return LoopbackHTTPResponse(body: header + Data(repeating: marker, count: 16) + Data(repeating: marker + 4, count: 32))
         }
+    }
+
+    func testCachedDeliveryStillOpensAfterSixteenMorePlaybacks() async throws {
+        let media = try deliveryOrigin()
+        defer { media.close() }
+        var bodies: [[String: Any]] = [["responseContext": ["visitorData": "anonymous-visitor"]]]
+        var answer = try deliveryAnswer(origin: media.baseURL, includeAV1: true)
+        for id in 1...17 {
+            answer["videoDetails"] = ["videoId": "v\(id)", "lengthSeconds": "600"]
+            bodies.append(answer)
+        }
+        let server = try RustHTTPServer(answers: Array(repeating: 200, count: bodies.count), bodies: bodies)
+        defer { withExtendedLifetime(server) {} }
+        let client = World().coreClient(server, environment: .live)
+        let first = try await client.playback(videoID: "v1")
+        let url = try first.makeAVAsset().url
+        XCTAssertEqual(url.host, "127.0.0.1")
+        for id in 2...17 {
+            _ = try await client.playback(videoID: "v\(id)")
+        }
+        let cached = try await client.playback(videoID: "v1")
+        XCTAssertEqual(try cached.makeAVAsset().url, url)
+        let (data, response) = try await URLSession.shared.data(from: url)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertTrue(data.starts(with: "#EXTM3U".utf8))
+    }
+
+    func testCoreDeliveryKeepsQualityAndLanguageChoicesOnThePlayerAsset() async throws {
+        let media = try deliveryOrigin()
         defer { media.close() }
         let world = World()
         let visitor = ["responseContext": ["visitorData": "anonymous-visitor"]]
@@ -158,6 +188,10 @@ final class RustCoreTests: XCTestCase {
         }
         for (marker, child) in children {
             let lines = String(decoding: try await fetch(child), as: UTF8.self).split(separator: "\n")
+            let map = try XCTUnwrap(lines.first { $0.hasPrefix("#EXT-X-MAP:") })
+            let path = try XCTUnwrap(map.firstMatch(of: /URI="([^"]+)"/)?.1)
+            let initialization = try await fetch(XCTUnwrap(URL(string: String(path), relativeTo: child)))
+            XCTAssertEqual(initialization, Data(repeating: marker, count: 8))
             let paths = lines.filter { !$0.hasPrefix("#") }
             XCTAssertEqual(paths.count, 2)
             for (path, expected) in zip(paths, [Data(repeating: marker, count: 16), Data(repeating: marker + 4, count: 32)]) {
