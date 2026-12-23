@@ -23,7 +23,8 @@ public struct YouTubeTVConfiguration: Sendable {
     public var keychainServiceName: String
     /// Host that issues and refreshes sign-in tokens.
     public var authBaseURL: URL
-    /// Base URL of YouTube's internal API.
+    /// Trusted API endpoint ending in /youtubei/v1. Its site root also serves the player,
+    /// metadata pages, TV scripts and watch reports. Use a separate Keychain service for tests.
     public var apiBaseURL: URL
     /// Receives sanitized playback-source decisions, for host diagnostics. Contains no tokens
     /// or signed stream URLs.

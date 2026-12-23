@@ -4,10 +4,6 @@ import AVFoundation
 /// Endpoints a client needs besides the ones in `YouTubeTVConfiguration`.
 struct ClientEnvironment: Sendable {
     var transport: (any HTTPTransport)?
-    /// The TV app page carries the current client version and the player script's location.
-    var tvAppPageURL = URL(string: "https://www.youtube.com/tv")!
-    /// The player script is served from the site's root.
-    var tvAppSiteURL = URL(string: "https://www.youtube.com")!
     var clock = ClientClock.live
     /// Solves YouTube's n-parameter challenges. The live one runs yt-dlp's solver in JavaScriptCore.
     var solveNSig: @Sendable (_ challenges: [String], _ playerScript: String) async throws -> [String: String] = {
@@ -19,8 +15,6 @@ struct ClientEnvironment: Sendable {
     }
     /// Whether separate streams are served through the live client's loopback HLS origin.
     var servesHLS = true
-    /// Overrides the Rust core's YouTube base URL, for hosts testing the C ABI directly.
-    var rustAuthBaseURL: String?
     /// Receives sanitized playback-source decisions. No tokens or signed URLs are included.
     var diagnostic: (@Sendable (String) -> Void)?
 
@@ -57,7 +51,7 @@ actor TVClientCore: YouTubeTVClient {
     private let solveNSig: @Sendable (_ challenges: [String], _ playerScript: String) async throws -> [String: String]
     private let solveSignature: @Sendable (_ challenges: [String], _ playerScript: String) async throws -> [String: String]
     private let servesHLS: Bool
-    private let rustAuthBaseURL: String?
+    private let coreConfig: [String: String]
     private let diagnostic: (@Sendable (String) -> Void)?
     /// The tracking values of the last playback answer for each video, by account turn.
     private var playbackTracking: [String: (tracking: YouTubeTVWatchTracking, turn: Int, at: Date)] = [:]
@@ -105,14 +99,19 @@ actor TVClientCore: YouTubeTVClient {
             clientSecret: TVClient.oauthClientSecret,
             scope: TVClient.oauthScope
         )
-        self.api = InnerTubeAPI(baseURL: configuration.apiBaseURL)
-        self.tvAppPageURL = environment.tvAppPageURL
-        self.tvAppSiteURL = environment.tvAppSiteURL
+        let apiURL = configuration.apiBaseURL
+        let hasAPIPath = apiURL.path.hasSuffix("/youtubei/v1")
+        let site = hasAPIPath ? apiURL.deletingLastPathComponent().deletingLastPathComponent() : apiURL
+        let root = site.absoluteString.hasSuffix("/") ? String(site.absoluteString.dropLast()) : site.absoluteString
+        // Core appends /youtubei/v1 to auth_base_url. Swift handles OAuth separately.
+        self.coreConfig = ["auth_base_url": root, "site_base_url": root]
+        self.api = InnerTubeAPI(baseURL: hasAPIPath ? apiURL : site.appendingPathComponent("youtubei/v1"))
+        self.tvAppPageURL = site.appendingPathComponent("tv")
+        self.tvAppSiteURL = site
         self.clock = environment.clock
         self.solveNSig = environment.solveNSig
         self.solveSignature = environment.solveSignature
         self.servesHLS = environment.servesHLS
-        self.rustAuthBaseURL = environment.rustAuthBaseURL
         self.diagnostic = environment.diagnostic
     }
 
@@ -314,7 +313,7 @@ actor TVClientCore: YouTubeTVClient {
             body: ["browseId": id, "params": TVClient.channelVideosParams]
         )
         var channel = ChannelParser.channelPage(from: json, channelID: id, command: .browse)
-        channel.uploadCards = (try? await RustCore.cards(json.parserRequest("parse_cards"))) ?? []
+        channel.uploadCards = (try? await RustCore.parse(JSON.parserRequest("parse_cards", json: json))) ?? []
         return channel
     }
 
@@ -343,7 +342,7 @@ actor TVClientCore: YouTubeTVClient {
         guard var details = WatchNextParser.details(from: json, command: .next, isSignedIn: session != nil) else {
             throw YouTubeTVError.invalidResponse
         }
-        details.relatedCards = (try? await RustCore.cards(json.parserRequest("parse_cards"))) ?? []
+        details.relatedCards = (try? await RustCore.parse(JSON.parserRequest("parse_cards", json: json))) ?? []
         return details
     }
 
@@ -386,9 +385,7 @@ actor TVClientCore: YouTubeTVClient {
         }
         request["type"] = command.rawValue
         request["visitor_data"] = visitorData ?? ""
-        if let rustAuthBaseURL {
-            request["config"] = ["auth_base_url": rustAuthBaseURL, "site_base_url": rustAuthBaseURL]
-        }
+        request["config"] = coreConfig
         if let session {
             request["credential"] = coreCredential(session)
         }
@@ -450,7 +447,7 @@ actor TVClientCore: YouTubeTVClient {
             "credential": coreCredential(session),
             "visitor_data": visitorData ?? "",
             "report": report,
-            "config": ["site_base_url": rustAuthBaseURL ?? tvAppSiteURL.absoluteString],
+            "config": coreConfig,
         ]
         _ = try RustCore.object(from: try await RustCore.control(try JSONSerialization.data(withJSONObject: request)))
     }
@@ -625,9 +622,7 @@ actor TVClientCore: YouTubeTVClient {
             request["signature_timestamp"] = try await downgradedSignatureTimestamp()
             playerScript = try await downgradedPlayerScript()
         }
-        if let rustAuthBaseURL {
-            request["config"] = ["auth_base_url": rustAuthBaseURL]
-        }
+        request["config"] = coreConfig
         do {
             report.stage = .player
             let data = try await RustCore.player(try JSONSerialization.data(withJSONObject: request))
@@ -657,7 +652,9 @@ actor TVClientCore: YouTubeTVClient {
             let solvedSignatures = try await signatureSolutions(in: json, playerScript: playerScript ?? "")
             let authenticated = json["authenticated"].bool == true
             // An unavailable optional enrichment must not prevent otherwise valid playback.
-            let metadata = try? await RustCore.playbackMetadata(json.parserRequest("parse_player", videoID: videoID))
+            let metadata = try? await RustCore.playbackMetadata(
+                JSON.parserRequest("parse_player", json: json, fields: ["video_id": videoID])
+            )
             let playback = try PlayerParser.playback(
                 from: json,
                 now: clock.now(),
@@ -931,9 +928,7 @@ actor TVClientCore: YouTubeTVClient {
         request["type"] = type
         request["credential"] = coreCredential(session)
         request["visitor_data"] = visitorData ?? ""
-        if let rustAuthBaseURL {
-            request["config"] = ["auth_base_url": rustAuthBaseURL, "site_base_url": rustAuthBaseURL]
-        }
+        request["config"] = coreConfig
         do {
             _ = try RustCore.object(from: try await RustCore.control(try JSONSerialization.data(withJSONObject: request)))
         } catch YouTubeTVError.requestFailed(let statusCode, _) where statusCode == 401 && retriesWithRenewedSession {

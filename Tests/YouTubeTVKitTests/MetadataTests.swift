@@ -6,6 +6,69 @@ final class MetadataTests: XCTestCase {
     private let videoID = "abcdefghijk"
     private let visitor = ["responseContext": ["visitorData": "test-visitor"]]
 
+    func testPublicClientRoutesCoreToAPIBaseAndParsesReplayWithoutRequests() async throws {
+        let player = ["playabilityStatus": ["status": "OK"], "videoDetails": ["videoId": videoID, "title": "Local"]]
+        let server = try RustHTTPServer(answers: [200, 200, 200], bodies: [visitor, player, [:]])
+        defer { withExtendedLifetime(server) {} }
+        let client = YouTubeTV.client(.init(
+            keychainServiceName: UUID().uuidString,
+            authBaseURL: URL(string: "http://127.0.0.1:\(server.port)/oauth")!,
+            apiBaseURL: URL(string: "http://127.0.0.1:\(server.port)/fixture/youtubei/v1/")!
+        ))
+        let watch = #"<script>var ytInitialPlayerResponse = {"microformat":{"playerMicroformatRenderer":{"publishDate":"2026-01-02"}}};</script>"#
+        let video = try await client.parseVideo(json: jsonData(player), html: watch, parts: [.chapters])
+        XCTAssertEqual(video.id, videoID)
+        XCTAssertNil(video.title)
+        XCTAssertEqual(video.publishedDate, "2026-01-02")
+        let refusal = jsonData(["playabilityStatus": ["status": "UNPLAYABLE"]])
+        let unavailable = try await client.parseVideo(json: refusal, videoID: videoID)
+        XCTAssertEqual(unavailable.id, videoID)
+        XCTAssertEqual(unavailable.availability.status, "UNPLAYABLE")
+
+        let page = #"<script>var ytInitialData = {"metadata":{"channelMetadataRenderer":{"externalId":"\#(channelID)","title":"Page"}}};</script>"#
+        let channel = try await client.parseChannel(channelID: channelID, html: page)
+        XCTAssertEqual(channel.title, "Page")
+        let browse = jsonData(["header": ["channelHeaderRenderer": ["title": "Browse"]]])
+        let preferred = try await client.parseChannel(channelID: channelID, json: browse, html: page)
+        XCTAssertEqual(preferred.title, "Browse")
+        await assertFails(with: .invalidResponse) {
+            _ = try await client.parseChannel(channelID: self.channelID, json: Data("{".utf8), html: page)
+        }
+        XCTAssertTrue(server.paths.isEmpty)
+
+        let live = try await client.videoMetadata(id: videoID)
+        XCTAssertEqual(live.title, "Local")
+        XCTAssertEqual(server.paths, [
+            "/fixture/youtubei/v1/visitor_id?prettyPrint=false", "/fixture/youtubei/v1/player?prettyPrint=false",
+            "/fixture/watch?v=\(videoID)&hl=en",
+        ])
+    }
+
+    func testReplayCardsKeepOwnerAndRendererSignals() async throws {
+        let avatar = "https://example.invalid/owner"
+        let contents: [[String: Any]] = [
+            ["videoRenderer": [
+                "videoId": videoID, "viewCountText": ["simpleText": "1,124 watching"],
+                "channelThumbnailSupportedRenderers": ["channelThumbnailWithLinkRenderer": [
+                    "thumbnail": ["thumbnails": [["url": avatar, "width": 68, "height": 68]]],
+                    "navigationEndpoint": ["browseEndpoint": ["browseId": channelID]],
+                ]],
+            ]],
+            ["videoCardRenderer": ["videoId": "abcdefghij2", "title": ["simpleText": "Card"]]],
+            ["videoRenderer": ["videoId": "abcdefghij3", "navigationEndpoint": [
+                "commandMetadata": ["webCommandMetadata": ["url": "/shorts/abcdefghij3"]],
+            ]]],
+            ["playlistVideoRenderer": ["videoId": "abcdefghij4", "lengthSeconds": "63"]],
+        ]
+        let cards = try await World().client.parseCards(json: jsonData(["contents": contents]))
+        XCTAssertEqual(cards.map(\.id), [videoID, "abcdefghij2", "abcdefghij3", "abcdefghij4"])
+        XCTAssertEqual(cards.first?.ownerAvatar?.url.absoluteString, avatar)
+        XCTAssertEqual(cards.first?.channelID, channelID)
+        XCTAssertEqual(cards.first?.contentKind.kind, "stream")
+        XCTAssertEqual(cards.first { $0.id == "abcdefghij3" }?.contentKind.kind, "short")
+        XCTAssertEqual(cards.last?.durationSeconds, 63)
+    }
+
     func testSignedInVideoKeepsChaptersWithoutDurationAndSkipsWatchPage() async throws {
         let world = World()
         world.seed()

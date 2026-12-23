@@ -105,7 +105,6 @@ struct World {
 
     static let authBase = URL(string: "https://auth.test")!
     static let apiBase = URL(string: "https://api.test/youtubei/v1")!
-    static let tvPage = URL(string: "https://web.test/tv")!
     static let manifestURL = "https://manifest.googlevideo.com/api/manifest/hls_variant/expire/1/hls.m3u8"
 
     var configuration: YouTubeTVConfiguration {
@@ -118,8 +117,6 @@ struct World {
     ) -> ClientEnvironment {
         var environment = ClientEnvironment(
             transport: transport ?? self.transport,
-            tvAppPageURL: World.tvPage,
-            tvAppSiteURL: URL(string: "https://web.test")!,
             clock: clock.clientClock
         )
         environment.servesHLS = false
@@ -141,14 +138,10 @@ struct World {
         TVClientCore(configuration: configuration, store: store, environment: environment())
     }
 
-    func coreEnvironment(_ server: RustHTTPServer) -> ClientEnvironment {
-        var environment = environment()
-        environment.rustAuthBaseURL = "http://127.0.0.1:\(server.port)"
-        return environment
-    }
-
-    func coreClient(_ server: RustHTTPServer) -> TVClientCore {
-        TVClientCore(configuration: configuration, store: store, environment: coreEnvironment(server))
+    func coreClient(_ server: RustHTTPServer, environment: ClientEnvironment? = nil) -> TVClientCore {
+        var config = configuration
+        config.apiBaseURL = URL(string: "http://127.0.0.1:\(server.port)/youtubei/v1")!
+        return TVClientCore(configuration: config, store: store, environment: environment ?? self.environment())
     }
 
     /// The user agent the core's anonymous player returns for media requests.

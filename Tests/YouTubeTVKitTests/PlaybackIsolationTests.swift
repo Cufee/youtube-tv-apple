@@ -130,7 +130,7 @@ final class PlaybackIsolationTests: XCTestCase {
         ]]
         let server = try RustHTTPServer(answers: [200], bodies: [solverPlayer])
         defer { withExtendedLifetime(server) {} }
-        var environment = world.coreEnvironment(server)
+        var environment = world.environment()
         let solverStarted = DispatchSemaphore(value: 0)
         let releaseSolver = TestFlag()
         environment.solveNSig = { _, _ in
@@ -140,7 +140,7 @@ final class PlaybackIsolationTests: XCTestCase {
             }
             return ["abc": "solved"]
         }
-        let client = TVClientCore(configuration: world.configuration, store: world.store, environment: environment)
+        let client = world.coreClient(server, environment: environment)
         try await client.selectAccount(jane)
 
         let oldTask = Task { try await client.playback(videoID: "v1") }

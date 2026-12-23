@@ -236,12 +236,7 @@ final class RequestTests: XCTestCase {
         let client = TVClientCore(
             configuration: world.configuration,
             store: world.store,
-            environment: ClientEnvironment(
-                transport: world.transport,
-                tvAppPageURL: World.tvPage,
-                tvAppSiteURL: URL(string: "https://web.test")!,
-                clock: .live
-            )
+            environment: ClientEnvironment(transport: world.transport, clock: .live)
         )
         let signIn = try await client.beginSignIn()
         let task = Task { try await client.completeSignIn(signIn) }

@@ -19,7 +19,7 @@ It contains no consumer UI or application policy. Portable protocol code lives i
 ## Installation
 
 Add `https://github.com/Cufee/youtube-tv-apple.git` in Xcode and link the `YouTubeTVKit` product.
-For SwiftPM, add `.package(url: "https://github.com/Cufee/youtube-tv-apple.git", from: "0.4.0")`
+For SwiftPM, add `.package(url: "https://github.com/Cufee/youtube-tv-apple.git", from: "0.5.0")`
 and `.product(name: "YouTubeTVKit", package: "youtube-tv-apple")` to your target's dependencies.
 
 ```swift
@@ -47,8 +47,8 @@ let details = try await client.video(id: videoID) // rating, subscription and re
 let related = details.relatedCards
 ```
 
-`videoMetadata(id:)` can fill missing fields from the watch page. Pass `parts: [.player]` for
-the player response alone, or select `[.details]` or `[.chapters, .storyboard]`. During playback,
+`videoMetadata(id:)` can fill missing fields from the watch page. Even `parts: [.player]`
+can fetch the page for a missing publish date. During playback,
 `playback.metadata` reads the same player answer locally. Use `metadata?.storyboard` for expanded
 sheets and `metadata?.chapters` for sprite crops. A missing duration does not remove chapters.
 `publishedDate` preserves a date without inventing a time. Use `contentKind.kind` and `.source`
@@ -56,8 +56,24 @@ as supplied, including `unknown` when no signal exists.
 
 Header metadata includes `thumbnails` (avatars), `banner`, `handle` and `subscriberLabel` when
 available. Listings come from the separate browse and next calls above. Their card arrays cover
-the current response. Keep using `page` and `related` for sections and pagination. To parse raw
-browse, search or next JSON locally, use `try await client.parseCards(json: data)` with `Data`.
+the current response. Keep using `page` and `related` for sections and pagination.
+
+## Offline replay
+
+These methods parse supplied JSON (`Data`) and optional HTML (`String`) without a session or
+network request. Omit `html` to read only the JSON. For a channel, the page is a fallback when
+the browse response is absent or names no channel.
+
+```swift
+let video = try await client.parseVideo(json: playerData, html: watchHTML, videoID: videoID)
+let channel = try await client.parseChannel(channelID: channelID, json: browseData, html: channelHTML)
+let cards = try await client.parseCards(json: browseData) // also accepts search and next
+let avatar = cards.first?.ownerAvatar?.url
+```
+
+For isolated replay, use these methods on a scripted `YouTubeTVClient`. Keep HTTPS artwork URLs
+and positive dimensions in the input. Map the parsed URLs to local assets before loading them,
+reject unmapped URLs and preserve sprite crops.
 
 ## Playback failures
 
@@ -100,11 +116,11 @@ swift test
 Tests use scripted transports and loopback servers; no account credentials are required. Live
 network tests are opt-in.
 
-`YouTubeTV.client(_:)` is a live client. Overriding `urlSession`, `authBaseURL` and `apiBaseURL`
-does **not** isolate the portable core's network calls. For offline replay, supply a scripted
-`YouTubeTVClient` and use `parseCards(json:)` on local data. Keep HTTPS artwork URLs and positive
-dimensions in the input. Map the parsed URLs to local assets before loading them and reject
-unmapped URLs. Preserve sprite crops when routing storyboard images.
+`YouTubeTV.client(_:)` is a live client. For loopback tests set `authBaseURL` to the OAuth root
+and `apiBaseURL` to the fixture root followed by `/youtubei/v1`. The API root also serves Core
+requests, watch reports, TV pages and player scripts. Use trusted endpoints and a unique
+`keychainServiceName` so tests cannot send saved credentials. `urlSession` controls only Swift
+requests. Media URLs in responses and redirects can still point elsewhere.
 
 ## Platform support
 

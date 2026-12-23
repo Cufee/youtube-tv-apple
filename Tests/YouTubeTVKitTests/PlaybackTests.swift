@@ -91,11 +91,11 @@ final class PlaybackTests: XCTestCase {
         ]]
         let server = try RustHTTPServer(answers: [200], bodies: [authenticatedPlayer])
         defer { withExtendedLifetime(server) {} }
-        var environment = world.coreEnvironment(server)
+        var environment = world.environment()
         environment.solveNSig = { challenges, _ in
             Dictionary(uniqueKeysWithValues: challenges.map { ($0, "solved") })
         }
-        let client = TVClientCore(configuration: world.configuration, store: world.store, environment: environment)
+        let client = world.coreClient(server, environment: environment)
 
         let playback = try await client.playback(videoID: "v1")
 
@@ -247,9 +247,9 @@ final class PlaybackTests: XCTestCase {
         let server = try RustHTTPServer(answers: [200, 200], bodies: [visitor, player])
         defer { withExtendedLifetime(server) {} }
         let (callers, arrivals) = AsyncStream<Int>.makeStream()
-        var environment = world.coreEnvironment(server)
+        var environment = world.environment()
         environment.transport = Probe(callers: callers)
-        let client = TVClientCore(configuration: world.configuration, store: world.store, environment: environment)
+        let client = world.coreClient(server, environment: environment)
         let calls = OSAllocatedUnfairLock(initialState: [Int]())
         // Join on the client's actor so the probe can't complete before both calls attach.
         @Sendable func attempt(_ index: Int, on client: isolated TVClientCore) async {
@@ -329,9 +329,9 @@ final class PlaybackTests: XCTestCase {
         ]
         let server = try RustHTTPServer(answers: [200, 200], bodies: [visitor, progressive])
         defer { withExtendedLifetime(server) {} }
-        var environment = world.coreEnvironment(server)
+        var environment = world.environment()
         environment.servesHLS = true
-        let client = TVClientCore(configuration: world.configuration, store: world.store, environment: environment)
+        let client = world.coreClient(server, environment: environment)
 
         let playback = try await client.playback(videoID: "v1")
 

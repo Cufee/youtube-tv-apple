@@ -78,9 +78,9 @@ final class RustCoreTests: XCTestCase {
         splitPlayer["microformat"] = ["playerMicroformatRenderer": ["publishDate": "2024-01-01T00:00:00Z"]]
         let server = try RustHTTPServer(answers: [200, 200], bodies: [visitor, splitPlayer])
         defer { withExtendedLifetime(server) {} }
-        var environment = world.coreEnvironment(server)
+        var environment = world.environment()
         environment.servesHLS = true
-        let client = TVClientCore(configuration: world.configuration, store: world.store, environment: environment)
+        let client = world.coreClient(server, environment: environment)
 
         let playback = try await client.playback(videoID: "v1")
 

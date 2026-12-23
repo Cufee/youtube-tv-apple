@@ -1,6 +1,6 @@
 import Foundation
 
-/// An empty list requests everything. `.player` skips the watch page even when combined with `.watchPage`.
+/// An empty list requests everything. `.player` limits watch-page enrichment to a missing publish date.
 public enum YouTubeTVVideoPart: String, Sendable {
     case details, chapters, storyboard, player
     case watchPage = "watch_page"
@@ -94,6 +94,7 @@ public struct YouTubeTVCard: Identifiable, Decodable, Hashable, Sendable {
     public var channelID: String? { channelId }
     public let durationSeconds: Double?
     public let thumbnails: [YouTubeTVThumbnail]
+    public let ownerAvatar: YouTubeTVThumbnail?
     public let viewCountLabel, publishedLabel: String?
     public let resumePercent: Int?
     public let contentKind: YouTubeTVContentKind
