@@ -19,7 +19,7 @@ It contains no consumer UI or application policy. Portable protocol code lives i
 ## Installation
 
 Add `https://github.com/Cufee/youtube-tv-apple.git` in Xcode and link the `YouTubeTVKit` product.
-For SwiftPM, add `.package(url: "https://github.com/Cufee/youtube-tv-apple.git", from: "0.6.12")`
+For SwiftPM, add `.package(url: "https://github.com/Cufee/youtube-tv-apple.git", from: "0.6.13")`
 and `.product(name: "YouTubeTVKit", package: "youtube-tv-apple")` to your target's dependencies.
 
 ```swift
@@ -64,9 +64,9 @@ means the last page. `home.page`
 and the legacy `home.uploadCards` include curated Home shelves and recommendations.
 
 Swift passes `parts` and the supplied pages to Core. See the
-[Core README](https://github.com/Cufee/youtube-tv-core/blob/v0.10.5/core/README.md#control-api)
+[Core README](https://github.com/Cufee/youtube-tv-core/blob/v0.10.6/core/README.md#control-api)
 for source selection and fallback rules and the
-[C header](https://github.com/Cufee/youtube-tv-core/blob/v0.10.5/core/include/youtube_tv_core.h)
+[C header](https://github.com/Cufee/youtube-tv-core/blob/v0.10.6/core/include/youtube_tv_core.h)
 for the underlying entry points. During playback,
 `playback.metadata` reads the same player answer locally. Use `metadata?.storyboard` for expanded
 sheets and `metadata?.chapters` for sprite crops. A missing duration does not remove chapters.
@@ -127,8 +127,9 @@ reject unmapped URLs and preserve sprite crops.
 
 Call `playback` once, whether signed in or out. Core tries public playback first. The player
 opens public media directly, so media transport failures can occur after `playback` returns.
-If the video requires the account, Core tries the stored credential. Only that route checks
-the media address before returning it and retries transient refusals for up to 20 seconds.
+Core tries an available account credential if the video requires one or the public player
+request returns HTTP 403, 429 or 5xx. Only the account route checks the media address
+before returning it and retries transient refusals for up to 20 seconds.
 The optional diagnostic callback reports the probe's attempt count.
 
 ```swift
