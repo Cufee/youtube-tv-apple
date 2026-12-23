@@ -1,7 +1,7 @@
 # Third-party notices
 
-The native YouTubeTVCore library includes the dependencies listed in [Core.txt](Core.txt)
-and [Core-gzip.txt](Core-gzip.txt). The MIT license for flate2 also covers its
+The native YouTubeTVCore library includes the dependencies listed in [Core.txt](Core.txt).
+The MIT license for flate2 also covers its
 `src/bufreader.rs`, Copyright 2013 The Rust Project Developers.
 
 The following projects are bundled in `Resources/NSig/`:
