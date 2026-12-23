@@ -10,6 +10,11 @@ public enum YouTubeTVVideoPart: String, Sendable {
 public struct YouTubeTVContentKind: Decodable, Hashable, Sendable {
     public let kind: String
     public let source: String?
+
+    public init(kind: String, source: String? = nil) {
+        self.kind = kind
+        self.source = source
+    }
 }
 
 public struct YouTubeTVThumbnail: Decodable, Hashable, Sendable {

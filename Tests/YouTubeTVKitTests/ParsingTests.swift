@@ -203,22 +203,30 @@ final class ParsingTests: XCTestCase {
     func testAppendingUniqueVideosDropsContinuationOverlap() {
         let firstToken = YouTubeTVContinuation(request: ContinuationRequest(command: .browse, token: "first"))
         let secondToken = YouTubeTVContinuation(request: ContinuationRequest(command: .browse, token: "second"))
+        let original = YouTubeTVVideo(id: "repeat", title: "First", watchPercent: 75, resumePositionSeconds: 62)
+        let movie = YouTubeTVContentKind(kind: "movie", source: "content_type")
+        let overlap = YouTubeTVVideo(id: "repeat", title: "Later", contentKind: movie)
         let first = YouTubeTVPage(sections: [
-            YouTubeTVSection(title: nil, items: [item("repeat")], continuation: firstToken)
+            YouTubeTVSection(title: nil, items: [.video(original)], continuation: firstToken)
         ])
         let more = YouTubeTVPage(sections: [
-            YouTubeTVSection(title: nil, items: [item("repeat"), item("new")], continuation: secondToken)
+            YouTubeTVSection(title: nil, items: [.video(overlap), item("new")], continuation: secondToken)
         ])
 
         let combined = first.appendingUniqueVideos(more)
         XCTAssertEqual(combined.videos.map(\.id), ["repeat", "new"])
+        XCTAssertEqual(combined.videos.first?.contentKind, movie)
+        XCTAssertEqual(combined.videos.first?.title, "First")
+        XCTAssertEqual(combined.videos.first?.watchPercent, 75)
+        XCTAssertEqual(combined.videos.first?.resumePositionSeconds, 62)
         XCTAssertEqual(combined.continuation, secondToken)
 
         let last = YouTubeTVPage(sections: [
-            YouTubeTVSection(title: nil, items: [item("new"), item("last")])
+            YouTubeTVSection(title: nil, items: [item("repeat"), item("new"), item("last")])
         ])
         let complete = combined.appendingUniqueVideos(last)
         XCTAssertEqual(complete.videos.map(\.id), ["repeat", "new", "last"])
+        XCTAssertEqual(complete.videos.first?.contentKind, movie)
         XCTAssertNil(complete.continuation)
     }
 

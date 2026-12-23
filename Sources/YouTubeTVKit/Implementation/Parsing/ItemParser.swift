@@ -9,6 +9,8 @@ enum ItemParser {
         "videoRenderer",
         "compactVideoRenderer",
         "gridVideoRenderer",
+        "movieRenderer",
+        "gridMovieRenderer",
         "playlistVideoRenderer",
         "pivotVideoRenderer",
         "playlistRenderer",
@@ -20,9 +22,11 @@ enum ItemParser {
     static func item(in entry: JSON) -> YouTubeTVItem? {
         for key in itemKeys {
             let node = entry[key]
-            if !node.isNull, let item = parse(node, key: key) {
-                return item
-            }
+            guard !node.isNull, let item = parse(node, key: key) else { continue }
+            guard case .video(var video) = item,
+                  let kind = try? RustCore.cardKind(renderer: key, node: node, videoID: video.id) else { return item }
+            video.contentKind = kind
+            return .video(video)
         }
         return nil
     }

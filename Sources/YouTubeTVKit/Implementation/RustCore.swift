@@ -18,20 +18,30 @@ enum RustCore {
 
     private static func call(_ body: Data, surface: Surface) async throws -> Data {
         try await Task.detached(priority: .userInitiated) {
-            let text = String(decoding: body, as: UTF8.self)
-            let answer: UnsafeMutablePointer<CChar>?
-            switch surface {
-            case .player:
-                answer = yttv_player_call(text)
-            case .control:
-                answer = yttv_control_call(text)
-            }
-            guard let answer else {
-                throw YouTubeTVError.invalidResponse
-            }
-            defer { yttv_string_free(answer) }
-            return Data(String(cString: answer).utf8)
+            try invoke(body, surface: surface)
         }.value
+    }
+
+    private static func invoke(_ body: Data, surface: Surface) throws -> Data {
+        let text = String(decoding: body, as: UTF8.self)
+        let answer: UnsafeMutablePointer<CChar>?
+        switch surface {
+        case .player:
+            answer = yttv_player_call(text)
+        case .control:
+            answer = yttv_control_call(text)
+        }
+        guard let answer else { throw YouTubeTVError.invalidResponse }
+        defer { yttv_string_free(answer) }
+        return Data(String(cString: answer).utf8)
+    }
+
+    /// Parse just this renderer locally. Two occurrences of a video can carry different signals.
+    static func cardKind(renderer: String, node: JSON, videoID: String) throws -> YouTubeTVContentKind? {
+        let body = try JSON.parserRequest("parse_cards", json: JSON([renderer: node.rawValue]))
+        let card = try object(from: invoke(body, surface: .control))[0]
+        guard card["id"].string == videoID else { return nil }
+        return try card["content_kind"].decodeMetadata()
     }
 
     static func object(

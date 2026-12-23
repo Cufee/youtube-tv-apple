@@ -357,6 +357,10 @@ public struct YouTubeTVVideo: Identifiable, Hashable, Sendable {
     public let publishedLabel: String?
     public let isLive: Bool
     public let isShort: Bool
+    /// Core's classification of this card. Missing signals stay unknown.
+    public internal(set) var contentKind = YouTubeTVContentKind(kind: "unknown")
+    /// True only when the card explicitly identifies a movie.
+    public var isMovie: Bool { contentKind.kind == "movie" }
     /// True for a premiere or a live stream that has not started yet.
     public let isUpcoming: Bool
     /// How much of the video the active account has already watched, as a percentage.
@@ -397,6 +401,32 @@ public struct YouTubeTVVideo: Identifiable, Hashable, Sendable {
         self.watchPercent = watchPercent
         self.resumePositionSeconds = resumePositionSeconds
         self.badgeLabels = badgeLabels
+    }
+
+    public init(
+        id: String,
+        title: String,
+        channelID: String? = nil,
+        channelTitle: String? = nil,
+        thumbnailURL: URL? = nil,
+        durationSeconds: Double? = nil,
+        viewCountLabel: String? = nil,
+        publishedLabel: String? = nil,
+        isLive: Bool = false,
+        isShort: Bool = false,
+        isUpcoming: Bool = false,
+        watchPercent: Int? = nil,
+        resumePositionSeconds: Double? = nil,
+        badgeLabels: [String] = [],
+        contentKind: YouTubeTVContentKind
+    ) {
+        self.init(
+            id: id, title: title, channelID: channelID, channelTitle: channelTitle, thumbnailURL: thumbnailURL,
+            durationSeconds: durationSeconds, viewCountLabel: viewCountLabel, publishedLabel: publishedLabel,
+            isLive: isLive, isShort: isShort, isUpcoming: isUpcoming, watchPercent: watchPercent,
+            resumePositionSeconds: resumePositionSeconds, badgeLabels: badgeLabels
+        )
+        self.contentKind = contentKind
     }
 }
 
@@ -525,15 +555,19 @@ public struct YouTubeTVPage: Hashable, Sendable {
     /// video already on the page: YouTube may overlap the end of one page with the start of the
     /// next. The result continues from where `more` ends. Its first section's own token is
     /// dropped, because it was either what was continued or is not the page's continuation.
+    /// A repeated card can identify a movie without replacing the earlier card's watch state.
     public func appendingUniqueVideos(_ more: YouTubeTVPage) -> YouTubeTVPage {
         var seen = Set(videos.map(\.id))
+        var movies: [String: YouTubeTVContentKind] = [:]
         let unique = YouTubeTVPage(
             sections: more.sections.map { section in
                 YouTubeTVSection(
                     title: section.title,
                     items: section.items.filter { item in
                         guard case .video(let video) = item else { return true }
-                        return seen.insert(video.id).inserted
+                        if seen.insert(video.id).inserted { return true }
+                        if video.isMovie { movies[video.id] = video.contentKind }
+                        return false
                     },
                     continuation: section.continuation
                 )
@@ -541,6 +575,16 @@ public struct YouTubeTVPage: Hashable, Sendable {
             pageContinuation: more.pageContinuation
         )
         var joined = YouTubeTVPage(sections: sections).appending(unique).sections
+        if !movies.isEmpty {
+            joined = joined.map { section in
+                let items = section.items.map { item in
+                    guard case .video(var video) = item, !video.isMovie, let kind = movies[video.id] else { return item }
+                    video.contentKind = kind
+                    return .video(video)
+                }
+                return YouTubeTVSection(title: section.title, items: items, continuation: section.continuation)
+            }
+        }
         if let first = joined.first {
             joined[0] = YouTubeTVSection(title: first.title, items: first.items)
         }

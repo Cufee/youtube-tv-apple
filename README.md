@@ -19,7 +19,7 @@ It contains no consumer UI or application policy. Portable protocol code lives i
 ## Installation
 
 Add `https://github.com/Cufee/youtube-tv-apple.git` in Xcode and link the `YouTubeTVKit` product.
-For SwiftPM, add `.package(url: "https://github.com/Cufee/youtube-tv-apple.git", from: "0.6.11")`
+For SwiftPM, add `.package(url: "https://github.com/Cufee/youtube-tv-apple.git", from: "0.6.12")`
 and `.product(name: "YouTubeTVKit", package: "youtube-tv-apple")` to your target's dependencies.
 
 ```swift
@@ -77,6 +77,22 @@ as supplied, including `unknown` when no signal exists.
 
 Header metadata includes `thumbnails` (avatars), `banner`, `handle` and `subscriberLabel` when
 available. Use `home.page` and `details.related` for Home and related video sections and pagination.
+
+## Feed video kinds
+
+`homeFeed()` and `loadMore(_:)` expose Core's `contentKind` on each `YouTubeTVVideo` without
+fetching video details. `isMovie` is true only for `kind == "movie"`. Episodes and unclassified
+videos stay visible. Filter after merging pages: `appendingUniqueVideos(_:)` keeps the original
+position and watch state when a later copy identifies a movie.
+
+```swift
+var page = try await client.homeFeed()
+if let cursor = page.continuation {
+    page = page.appendingUniqueVideos(try await client.loadMore(cursor))
+}
+let visible = page.videos.filter { !$0.isMovie }
+let fixture = YouTubeTVVideo(id: "movie000001", title: "Example", contentKind: .init(kind: "movie"))
+```
 
 ## Offline replay
 

@@ -46,6 +46,58 @@ final class RequestTests: XCTestCase {
         XCTAssertEqual(user["lockedSafetyMode"] as? Bool, false)
     }
 
+    func testHomeAndContinuationKeepTheKindAndWatchStateOfEachOccurrence() async throws {
+        let world = World()
+        world.seed()
+        let tile: [String: Any] = [
+            "contentType": "TILE_CONTENT_TYPE_MOVIE",
+            "onSelectCommand": ["watchEndpoint": ["videoId": "sameVideo01", "startTimeSeconds": 123]],
+            "header": ["tileHeaderRenderer": ["thumbnailOverlays": [[
+                "thumbnailOverlayResumePlaybackRenderer": ["percentDurationWatched": 38],
+            ]]]],
+        ]
+        let items: [[String: Any]] = [
+            ["tileRenderer": ["contentId": "sameVideo01"]],
+            ["playlistRenderer": ["playlistId": "PL1"]],
+            ["tileRenderer": tile],
+            ["lockupViewModel": ["contentId": "episode0001", "contentType": "LOCKUP_CONTENT_TYPE_EPISODE"]],
+            ["videoRenderer": ["videoId": "ordinary001", "title": ["simpleText": "Movie"], "lengthText": ["simpleText": "2:30:00"]]],
+            ["continuationItemRenderer": ["continuationEndpoint": ["continuationCommand": ["token": "shelf+/="]]]],
+        ]
+        let shelf: [String: Any] = ["title": ["simpleText": "Mixed"], "content": ["items": items]]
+        let first: [String: Any] = ["contents": [["shelfRenderer": shelf]], "continuation": ["nextContinuationData": ["continuation": "page-2"]]]
+        let more: [[String: Any]] = [
+            ["lockupViewModel": ["contentId": "movie000001", "contentType": "LOCKUP_CONTENT_TYPE_MOVIE", "progressPercentage": 61]],
+            ["tileRenderer": ["contentId": "short000001", "contentType": "TILE_CONTENT_TYPE_SHORTS"]],
+            ["gridMovieRenderer": ["videoId": "movie000002"]],
+            ["continuationItemRenderer": ["continuationEndpoint": ["continuationCommand": ["token": "shelf-3"]]]],
+        ]
+        let next = ["onResponseReceivedActions": [["appendContinuationItemsAction": ["continuationItems": more]]]]
+        let server = try RustHTTPServer(answers: [200, 200], bodies: [first, next])
+        defer { withExtendedLifetime(server) {} }
+        let client: any YouTubeTVClient = world.coreClient(server)
+        let page = try await client.homeFeed()
+        let section = try XCTUnwrap(page.sections.first)
+        XCTAssertEqual(section.title, "Mixed")
+        XCTAssertEqual(section.items[1].playlist?.id, "PL1")
+        XCTAssertEqual(page.videos.map(\.id), ["sameVideo01", "sameVideo01", "episode0001", "ordinary001"])
+        XCTAssertEqual(page.videos.map(\.isMovie), [false, true, false, false])
+        XCTAssertEqual(page.videos.first?.contentKind.kind, "unknown")
+        XCTAssertNil(page.videos.first?.contentKind.source)
+        XCTAssertEqual(page.videos[1].contentKind.source, "content_type")
+        XCTAssertEqual(page.videos[1].watchPercent, 38)
+        XCTAssertEqual(page.videos[1].resumePositionSeconds, 123)
+        XCTAssertEqual(page.continuation?.request.token, "page-2")
+
+        let continued = try await client.loadMore(XCTUnwrap(section.continuation))
+        XCTAssertEqual(continued.videos.map(\.contentKind.kind), ["movie", "short", "movie"])
+        XCTAssertEqual(continued.videos.first?.watchPercent, 61)
+        XCTAssertEqual(continued.videos.last?.contentKind.source, "movie_renderer")
+        XCTAssertEqual(continued.continuation?.request.token, "shelf-3")
+        XCTAssertEqual(server.bodies.last?["continuation"] as? String, "shelf+/=")
+        XCTAssertEqual(server.authorizations, ["Bearer Access-1", "Bearer Access-1"])
+    }
+
     func testVisitorDataIsEchoedIntoTheNextControlRequest() async throws {
         let world = World()
         world.seed()
