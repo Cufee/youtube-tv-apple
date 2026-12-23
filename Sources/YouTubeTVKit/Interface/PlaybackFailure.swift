@@ -56,8 +56,8 @@ public extension YouTubeTVClient {
         do {
             return try await playback(videoID: videoID)
         } catch {
-            if !Task.isCancelled, !(error is CancellationError) {
-                onFailure(YouTubeTVPlaybackFailure().classifying(error))
+            if !Task.isCancelled, let report = YouTubeTVPlaybackFailure().classifying(error) {
+                onFailure(report)
             }
             throw error
         }

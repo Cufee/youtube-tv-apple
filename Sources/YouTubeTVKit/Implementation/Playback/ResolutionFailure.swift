@@ -21,7 +21,8 @@ extension YouTubeTVPlaybackFailure {
         }.count
     }
 
-    func classifying(_ error: any Error) -> Self {
+    func classifying(_ error: any Error) -> Self? {
+        guard !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return nil }
         var report = self
         switch error {
         case YouTubeTVError.playbackVerificationRequired:

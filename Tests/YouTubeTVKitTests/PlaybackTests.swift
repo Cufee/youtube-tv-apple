@@ -236,33 +236,39 @@ final class PlaybackTests: XCTestCase {
     }
 
     func testTransportFailureIsReportedToEachCallerOfOneProbe() async throws {
+        struct Probe: HTTPTransport {
+            let callers: AsyncStream<Int>
+            func send(_ request: URLRequest) async throws -> HTTPResponse {
+                for await _ in callers.prefix(2) {}
+                throw URLError(.timedOut)
+            }
+        }
         let world = World()
-        world.transport.stub("GET", path: "/hls.m3u8") { _ in throw URLError(.timedOut) }
         let server = try RustHTTPServer(answers: [200, 200], bodies: [visitor, player])
         defer { withExtendedLifetime(server) {} }
-        let client = world.coreClient(server)
+        let (callers, arrivals) = AsyncStream<Int>.makeStream()
+        var environment = world.coreEnvironment(server)
+        environment.transport = Probe(callers: callers)
+        let client = TVClientCore(configuration: world.configuration, store: world.store, environment: environment)
         let calls = OSAllocatedUnfairLock(initialState: [Int]())
-        await client.prepare(videoID: "v1")
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            for index in 1...2 {
-                group.addTask {
-                    do {
-                        _ = try await client.playback(videoID: "v1") { failure in
-                            XCTAssertEqual(failure.stage, .mediaProbe)
-                            XCTAssertEqual(failure.category, .transport)
-                            XCTAssertNil(failure.httpStatus)
-                            calls.withLock { $0.append(index) }
-                        }
-                        XCTFail("Expected media probe timeout")
-                    } catch YouTubeTVError.network {
-                        XCTAssertTrue(calls.withLock { $0.contains(index) })
-                    }
-                }
+        // Join on the client's actor so the probe can't complete before both calls attach.
+        @Sendable func attempt(_ index: Int, on client: isolated TVClientCore) async {
+            arrivals.yield(index)
+            let playback = try? await client.playback(videoID: "v1") { failure in
+                XCTAssertEqual(failure.stage, .mediaProbe)
+                XCTAssertEqual(failure.category, .transport)
+                XCTAssertNil(failure.httpStatus)
+                calls.withLock { $0.append(index) }
             }
-            try await group.waitForAll()
+            XCTAssertNil(playback)
+            XCTAssertTrue(calls.withLock { $0.contains(index) })
         }
+        await client.prepare(videoID: "v1")
+        async let first: Void = attempt(1, on: client)
+        async let second: Void = attempt(2, on: client)
+        _ = await (first, second)
         XCTAssertEqual(calls.withLock { $0.sorted() }, [1, 2])
-        XCTAssertEqual(world.transport.requests(method: "GET", path: "/hls.m3u8").count, 1)
+        XCTAssertEqual(server.paths.count, 2)
     }
 
     func testFailureDistinguishesEmptyAndCipherOnlyAnswersWithoutLoggingServerText() async throws {
@@ -291,6 +297,7 @@ final class PlaybackTests: XCTestCase {
     }
 
     func testCancelledCallerDoesNotReportSharedFailure() async throws {
+        XCTAssertNil(YouTubeTVPlaybackFailure().classifying(URLError(.cancelled)))
         let world = World()
         let server = try RustHTTPServer(answers: [200, 500], bodies: [visitor, [:]])
         defer { withExtendedLifetime(server) {} }

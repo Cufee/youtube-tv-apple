@@ -543,8 +543,7 @@ actor TVClientCore: YouTubeTVClient {
             }
             return playback
         } catch {
-            if error is CancellationError { throw error }
-            let failure = report.classifying(error)
+            guard let failure = report.classifying(error) else { throw error }
             diagnostic?("playback source failed: core \(failure.stage.rawValue) \(failure.category.rawValue)")
             throw ResolutionFailure(original: error, report: failure)
         }
