@@ -7,7 +7,11 @@ final class MetadataTests: XCTestCase {
     private let visitor = ["responseContext": ["visitorData": "test-visitor"]]
 
     func testPublicClientRoutesCoreToAPIBaseAndParsesReplayWithoutRequests() async throws {
-        let player = ["playabilityStatus": ["status": "OK"], "videoDetails": ["videoId": videoID, "title": "Local"]]
+        let player = [
+            "playabilityStatus": ["status": "OK"],
+            "videoDetails": ["videoId": videoID, "title": "Local"],
+            "streamingData": ["hlsManifestUrl": "https://example.invalid/live.m3u8"],
+        ]
         let server = try RustHTTPServer(answers: [200, 200, 200], bodies: [visitor, player, [:]])
         defer { withExtendedLifetime(server) {} }
         let client = YouTubeTV.client(.init(
