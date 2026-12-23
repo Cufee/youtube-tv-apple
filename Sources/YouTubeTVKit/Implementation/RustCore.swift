@@ -37,11 +37,17 @@ enum RustCore {
     }
 
     /// Parse just this renderer locally. Two occurrences of a video can carry different signals.
-    static func cardKind(renderer: String, node: JSON, videoID: String) throws -> YouTubeTVContentKind? {
+    struct CardSignals: Decodable {
+        let contentKind: YouTubeTVContentKind
+        let access: YouTubeTVCardAccess?
+        let isPlayable: Bool?
+    }
+
+    static func cardSignals(renderer: String, node: JSON, videoID: String) throws -> CardSignals? {
         let body = try JSON.parserRequest("parse_cards", json: JSON([renderer: node.rawValue]))
         let card = try object(from: invoke(body, surface: .control))[0]
         guard card["id"].string == videoID else { return nil }
-        return try card["content_kind"].decodeMetadata()
+        return try card.decodeMetadata()
     }
 
     static func object(

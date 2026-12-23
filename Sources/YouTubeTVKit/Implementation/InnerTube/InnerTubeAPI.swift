@@ -52,6 +52,7 @@ enum InnerTubeCommand: String, Hashable, Sendable {
     case video
     case channel
     case player
+    case memberAccess = "member_access"
     case like = "like/like"
     case dislike = "like/dislike"
     case removeLike = "like/removelike"

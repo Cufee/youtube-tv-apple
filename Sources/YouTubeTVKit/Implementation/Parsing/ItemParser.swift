@@ -24,8 +24,10 @@ enum ItemParser {
             let node = entry[key]
             guard !node.isNull, let item = parse(node, key: key) else { continue }
             guard case .video(var video) = item,
-                  let kind = try? RustCore.cardKind(renderer: key, node: node, videoID: video.id) else { return item }
-            video.contentKind = kind
+                  let signals = try? RustCore.cardSignals(renderer: key, node: node, videoID: video.id) else { return item }
+            video.contentKind = signals.contentKind
+            video.access = signals.access
+            video.isPlayable = signals.isPlayable
             return .video(video)
         }
         return nil
@@ -49,6 +51,30 @@ enum ItemParser {
     }
 
     // MARK: - TV shapes
+
+    /// A series page has neither a playable video ID nor a playlist ID. Stop walking here
+    /// so its offer, previews and nested commands cannot reappear as ordinary listings.
+    static func isStorefrontPage(_ entry: JSON) -> Bool {
+        let tile = entry["tileRenderer"]
+        let lockup = entry["lockupViewModel"]
+        guard !tile.isNull || !lockup.isNull else { return false }
+        if tile["contentType"].string?.hasSuffix("_SHOW") == true ||
+            lockup["contentType"].string?.hasSuffix("_SHOW") == true { return true }
+        // TV also presents paid channel subscriptions as ordinary channel tiles.
+        let type = tile["contentType"].string ?? ""
+        if type.hasSuffix("_CHANNEL") || type.hasSuffix("_PLAYLIST") {
+            let lines = tile["metadata"]["tileMetadataRenderer"]["lines"].array
+            if lines.contains(where: { line in
+                line["lineRenderer"]["items"].array.contains {
+                    $0["lineItemRenderer"]["badge"]["metadataBadgeRenderer"]["style"].string == "BADGE_STYLE_TYPE_YPC"
+                }
+            }) { return true }
+        }
+        let tap = lockup["rendererContext"]["commandContext"]["onTap"]["innertubeCommand"]
+        guard let browse = tap["browseEndpoint"]["browseId"].string, tap["watchEndpoint"].isNull else { return false }
+        return (browse.hasPrefix("SC") && browse.count == 24) ||
+            (browse.hasPrefix("MV") && browse.count == 13)
+    }
 
     private static func tile(_ tile: JSON) -> YouTubeTVItem? {
         let type = tile["contentType"].string ?? ""

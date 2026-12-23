@@ -146,7 +146,9 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(contentContext["signatureTimestamp"] as? Int, 20788)
     }
 
-    private func sabrAnswer(challenges: [String] = [], authenticated: Bool = true) -> Data {
+    private func sabrAnswer(
+        challenges: [String] = [], authenticated: Bool = true, files: [[String: Any]]? = nil
+    ) -> Data {
         let url = "http://127.0.0.1:54321/session/master.m3u8"
         var answer = player
         answer["authenticated"] = authenticated
@@ -156,6 +158,7 @@ final class PlaybackTests: XCTestCase {
         answer["delivery_max_fps"] = 60
         answer["delivery_expires_at"] = 1_800_000_620
         answer["delivery_n"] = challenges
+        answer["delivery_formats"] = files
         answer["streamingData"] = [
             "hlsManifestUrl": url,
             "formats": [["itag": 18, "url": "https://example.invalid/movie?n=file"]],
@@ -178,6 +181,10 @@ final class PlaybackTests: XCTestCase {
             world.seed()
             var configuration = world.configuration
             configuration.playbackAccountPolicy = policy
+            configuration.startupSelection = { _ in
+                XCTFail("Direct playback must not request a SABR file selection")
+                return nil
+            }
             var signed = player
             signed["authenticated"] = true
             let answer = policy == .accountFirst ? jsonData(["ok": true, "result": signed]) : anonymousAnswer()
@@ -524,6 +531,7 @@ final class PlaybackTests: XCTestCase {
                 return answer
             }
             XCTAssertEqual(input["type"].string, "probe")
+            XCTAssertTrue(input["sabr_startup"].isNull)
             XCTAssertEqual(input["n"].rawValue as? [String: String], ["delivery": "resolved"])
             XCTAssertEqual(input["playback"]["hls_manifest_url"].string, "http://127.0.0.1:54321/session/master.m3u8")
             XCTAssertTrue(input["playback"]["formats"].array.isEmpty)
@@ -537,6 +545,55 @@ final class PlaybackTests: XCTestCase {
         XCTAssertTrue(playback.formats.isEmpty)
         XCTAssertEqual(playback.authorizedAccountID, "page:jane")
         XCTAssertNotNil(playback.watchTracking)
+    }
+
+    func testStartupSelectionOnlyProbesMatchingSABRFiles() async throws {
+        let base = URL(string: "http://127.0.0.1:54321/session/files/")!
+        let video = base.appendingPathComponent("0")
+        let audio = base.appendingPathComponent("1")
+        let unknown = base.appendingPathComponent("2")
+        let answer = sabrAnswer(files: [
+            ["itag": 313, "url": video.absoluteString, "mimeType": "video/webm", "height": 2160],
+            ["itag": 140, "url": audio.absoluteString, "mimeType": "audio/mp4"],
+        ])
+        let selections: [(URL, URL)?] = [(video, audio), (audio, video), (unknown, audio), (video, unknown), nil]
+        for selection in selections {
+            let world = World()
+            world.seed()
+            let calls = OSAllocatedUnfairLock(initialState: [String]())
+            var configuration = world.configuration
+            configuration.startupSelection = { playback in
+                calls.withLock { $0.append("selection") }
+                XCTAssertEqual(playback.formats.first { $0.content == .videoOnly }?.url, video)
+                XCTAssertEqual(playback.formats.first { $0.content == .audioOnly }?.url, audio)
+                return selection
+            }
+            var environment = world.environment()
+            environment.playbackCall = { data in
+                let input = JSON(data: data)
+                let type = input["type"].string ?? ""
+                calls.withLock { $0.append(type) }
+                if input["type"].string == "player" {
+                    XCTAssertTrue(input["sabr_startup"].isNull)
+                    return answer
+                }
+                if selection?.0 == video, selection?.1 == audio {
+                    XCTAssertEqual(input["sabr_startup"].rawValue as? [String: String], [
+                        "video_url": video.absoluteString, "audio_url": audio.absoluteString,
+                    ])
+                } else {
+                    XCTAssertTrue(input["sabr_startup"].isNull)
+                }
+                XCTAssertTrue(input["playback"]["formats"].array.isEmpty)
+                XCTAssertEqual(input["n"].rawValue as? [String: String], [:])
+                return jsonData(["ok": true, "result": ["served": true, "attempts": 1]])
+            }
+            let client = TVClientCore(configuration: configuration, store: world.store, environment: environment)
+            let playback = try await client.playback(videoID: "v1")
+            XCTAssertEqual(calls.withLock { $0 }, ["player", "selection", "probe"])
+            XCTAssertEqual(playback.authorizedAccountID, "page:jane")
+            XCTAssertNotNil(playback.watchTracking)
+        }
     }
 
     func testFailedSABRProbeUsesTheSameAccountForLegacyPlayback() async throws {

@@ -15,7 +15,15 @@ enum PageParser {
     /// Parts of a response that describe navigation or overlays rather than content.
     private static let skippedKeys: Set<String> = [
         "adSlotRenderer",
+        "adLayoutRenderer",
         "inFeedAdLayoutRenderer",
+        "displayAdRenderer",
+        "compactPromotedVideoRenderer",
+        "compactPromotedItemRenderer",
+        "promotedSparklesTextSearchRenderer",
+        "promotedSparklesWebRenderer",
+        "searchPyvRenderer",
+        "statementBannerRenderer",
         "alerts",
         "autoplay",
         "engagementPanels",
@@ -83,6 +91,7 @@ enum PageParser {
             return
         }
         guard node.hasObjectValue else { return }
+        if ItemParser.isStorefrontPage(node) { return }
 
         if node.hasKey("continuationItemRenderer") {
             if let token = continuationItemToken(node["continuationItemRenderer"]) {

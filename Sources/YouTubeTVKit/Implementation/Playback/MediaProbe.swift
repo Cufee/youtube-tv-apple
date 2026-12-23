@@ -19,7 +19,9 @@ extension RustCore {
     }
 
     static func probe(
-        _ playback: YouTubeTVPlayback, n: [String: String]?, call: @Sendable (Data) async throws -> Data
+        _ playback: YouTubeTVPlayback, n: [String: String]?,
+        startup: (video: URL, audio: URL)? = nil,
+        call: @Sendable (Data) async throws -> Data
     ) async throws -> MediaProbeResult {
         var input: [String: Any] = [
             "video_id": playback.videoID,
@@ -64,6 +66,14 @@ extension RustCore {
             "timeout_ms": 25_000,
         ]
         fields["n"] = n
+        if n != nil, let startup, startup.video != startup.audio,
+           playback.formats.contains(where: { $0.content == .videoOnly && $0.url == startup.video }),
+           playback.formats.contains(where: { $0.content == .audioOnly && $0.url == startup.audio }) {
+            fields["sabr_startup"] = [
+                "video_url": startup.video.absoluteString,
+                "audio_url": startup.audio.absoluteString,
+            ]
+        }
         let request = try JSON.parserRequest("probe", json: nil, fields: fields)
         let data = try await call(request)
         var authRequired = false

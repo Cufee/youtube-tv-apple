@@ -40,6 +40,9 @@ public struct YouTubeTVConfiguration: Sendable {
     /// Trusted API endpoint ending in /youtubei/v1. Its site root also serves the player,
     /// metadata pages, TV scripts and watch reports. Use a separate Keychain service for tests.
     public var apiBaseURL: URL
+    /// Selects separate video and audio files from this SABR delivery for the initial probe.
+    /// Returning nil or a pair absent from the playback keeps the default probe.
+    public var startupSelection: (@Sendable (YouTubeTVPlayback) -> (video: URL, audio: URL)?)?
     /// Receives sanitized playback-source decisions, for host diagnostics. Contains no tokens
     /// or signed stream URLs.
     public var diagnostic: (@Sendable (String) -> Void)?
@@ -55,6 +58,7 @@ public struct YouTubeTVConfiguration: Sendable {
         apiBaseURL: URL = URL(string: "https://www.youtube.com/youtubei/v1")!,
         playbackAccountPolicy: PlaybackAccountPolicy = .accountFirst,
         preferAnonymousSABR: Bool = false,
+        startupSelection: (@Sendable (YouTubeTVPlayback) -> (video: URL, audio: URL)?)? = nil,
         diagnostic: (@Sendable (String) -> Void)? = nil
     ) {
         self.urlSession = urlSession
@@ -63,6 +67,7 @@ public struct YouTubeTVConfiguration: Sendable {
         self.apiBaseURL = apiBaseURL
         self.playbackAccountPolicy = playbackAccountPolicy
         self.preferAnonymousSABR = preferAnonymousSABR
+        self.startupSelection = startupSelection
         self.diagnostic = diagnostic
     }
 }
@@ -152,6 +157,9 @@ public protocol YouTubeTVClient: Sendable {
     /// Loads the page that follows a `continuation`.
     func loadMore(_ continuation: YouTubeTVContinuation) async throws -> YouTubeTVPage
 
+    /// Check a members-only listing for this account without requesting streams or reporting a watch.
+    func canPlayMembersOnlyVideo(videoID: String, accountID: String) async throws -> Bool
+
     // MARK: Playback (personal)
 
     /// A video's HLS manifest, the streams that can be played directly, and its captions.
@@ -216,6 +224,7 @@ public protocol YouTubeTVClient: Sendable {
 
 public extension YouTubeTVClient {
     func invalidatePlayback(videoID: YouTubeTVVideo.ID) async {}
+    func canPlayMembersOnlyVideo(videoID: String, accountID: String) async throws -> Bool { false }
 }
 
 // MARK: - Watch history
@@ -385,6 +394,9 @@ public struct YouTubeTVVideo: Identifiable, Hashable, Sendable {
     public let isShort: Bool
     /// Core's classification of this card. Missing signals stay unknown.
     public internal(set) var contentKind = YouTubeTVContentKind(kind: "unknown")
+    public internal(set) var access: YouTubeTVCardAccess?
+    /// The listing's explicit playability flag, when present. A watch link alone is inconclusive.
+    public internal(set) var isPlayable: Bool?
     /// True only when the card explicitly identifies a movie.
     public var isMovie: Bool { contentKind.kind == "movie" }
     /// True for a premiere or a live stream that has not started yet.
@@ -444,7 +456,9 @@ public struct YouTubeTVVideo: Identifiable, Hashable, Sendable {
         watchPercent: Int? = nil,
         resumePositionSeconds: Double? = nil,
         badgeLabels: [String] = [],
-        contentKind: YouTubeTVContentKind
+        contentKind: YouTubeTVContentKind,
+        access: YouTubeTVCardAccess? = nil,
+        isPlayable: Bool? = nil
     ) {
         self.init(
             id: id, title: title, channelID: channelID, channelTitle: channelTitle, thumbnailURL: thumbnailURL,
@@ -453,6 +467,8 @@ public struct YouTubeTVVideo: Identifiable, Hashable, Sendable {
             resumePositionSeconds: resumePositionSeconds, badgeLabels: badgeLabels
         )
         self.contentKind = contentKind
+        self.access = access
+        self.isPlayable = isPlayable
     }
 }
 
@@ -581,10 +597,11 @@ public struct YouTubeTVPage: Hashable, Sendable {
     /// video already on the page: YouTube may overlap the end of one page with the start of the
     /// next. The result continues from where `more` ends. Its first section's own token is
     /// dropped, because it was either what was continued or is not the page's continuation.
-    /// A repeated card can identify a movie without replacing the earlier card's watch state.
+    /// Preserve classification and access from repeated cards without replacing watch state.
     public func appendingUniqueVideos(_ more: YouTubeTVPage) -> YouTubeTVPage {
         var seen = Set(videos.map(\.id))
         var movies: [String: YouTubeTVContentKind] = [:]
+        var restrictions: [String: (access: YouTubeTVCardAccess, playable: Bool?)] = [:]
         let unique = YouTubeTVPage(
             sections: more.sections.map { section in
                 YouTubeTVSection(
@@ -593,6 +610,13 @@ public struct YouTubeTVPage: Hashable, Sendable {
                         guard case .video(let video) = item else { return true }
                         if seen.insert(video.id).inserted { return true }
                         if video.isMovie { movies[video.id] = video.contentKind }
+                        if let access = video.access {
+                            let previous = restrictions[video.id]
+                            if previous?.access != .offer || access == .offer {
+                                let known = previous?.access == access ? previous?.playable : nil
+                                restrictions[video.id] = (access, video.isPlayable ?? known)
+                            }
+                        }
                         return false
                     },
                     continuation: section.continuation
@@ -601,11 +625,15 @@ public struct YouTubeTVPage: Hashable, Sendable {
             pageContinuation: more.pageContinuation
         )
         var joined = YouTubeTVPage(sections: sections).appending(unique).sections
-        if !movies.isEmpty {
+        if !movies.isEmpty || !restrictions.isEmpty {
             joined = joined.map { section in
                 let items = section.items.map { item in
-                    guard case .video(var video) = item, !video.isMovie, let kind = movies[video.id] else { return item }
-                    video.contentKind = kind
+                    guard case .video(var video) = item else { return item }
+                    if !video.isMovie, let kind = movies[video.id] { video.contentKind = kind }
+                    if let other = restrictions[video.id], video.access != .offer || other.access == .offer {
+                        if video.access != other.access || other.playable != nil { video.isPlayable = other.playable }
+                        video.access = other.access
+                    }
                     return .video(video)
                 }
                 return YouTubeTVSection(title: section.title, items: items, continuation: section.continuation)

@@ -44,6 +44,7 @@ actor TVClientCore: YouTubeTVClient {
     private let probe: MediaProbe
     private let playbackAccountPolicy: YouTubeTVConfiguration.PlaybackAccountPolicy
     private let preferAnonymousSABR: Bool
+    private let startupSelection: (@Sendable (YouTubeTVPlayback) -> (video: URL, audio: URL)?)?
     private let playbackCall: @Sendable (Data) async throws -> Data
     private let prepareNSig: (@Sendable (String) async -> Void)?
     private var scriptPreparation: Task<Void, Never>?
@@ -113,6 +114,7 @@ actor TVClientCore: YouTubeTVClient {
         self.probe = environment.probe
         self.playbackAccountPolicy = configuration.playbackAccountPolicy
         self.preferAnonymousSABR = configuration.preferAnonymousSABR
+        self.startupSelection = configuration.startupSelection
         self.playbackCall = environment.playbackCall
         self.prepareNSig = environment.prepareNSig
         self.oauth = OAuthClient(
@@ -413,6 +415,18 @@ actor TVClientCore: YouTubeTVClient {
         return page(from: json, command: continuation.request.command)
     }
 
+    func canPlayMembersOnlyVideo(videoID: String, accountID: String) async throws -> Bool {
+        let turn = accountTurn
+        let session = try await session(of: accountID, inTurn: turn)
+        let answer = try await rustCallRefreshing(
+            .memberAccess, body: ["video_id": videoID, "timeout_ms": 5_000],
+            session: session, expectedAccountID: accountID
+        )
+        try requireInUse(accountID, inTurn: turn)
+        guard let allowed = answer["allowed"].bool else { throw YouTubeTVError.invalidResponse }
+        return allowed
+    }
+
     /// Calls that work for everyone. A signed-in viewer gets personal results; a viewer whose
     /// session has lapsed gets public results rather than an error.
     private func personalCall(_ command: InnerTubeCommand, body: [String: Any]) async throws -> JSON {
@@ -440,13 +454,15 @@ actor TVClientCore: YouTubeTVClient {
         session: StoredSession?
     ) async throws -> JSON {
         var request: [String: Any]
-        if command == .video || command == .channel {
+        if command == .video || command == .channel || command == .memberAccess {
             request = body
         } else {
             request = ["body": body, "client_version": clientVersion, "user_agent": HTTP.tvUserAgent]
         }
         request["type"] = command.rawValue
-        request["visitor_data"] = visitorData ?? ""
+        // A membership verdict belongs only to the current account and page, even when
+        // a previous account supplied the last browsing visitor ID.
+        if command != .memberAccess { request["visitor_data"] = visitorData ?? "" }
         request["config"] = coreConfig
         if let session {
             request["credential"] = coreCredential(session)
@@ -459,26 +475,24 @@ actor TVClientCore: YouTubeTVClient {
     }
 
     /// The same call, with the session renewed once when YouTube says it has lapsed. The retry
-    /// stays on the account that received the 401 even if the active account changes meanwhile.
+    /// is valid only while the account that received the 401 is still in its original turn.
     private func rustCallRefreshing(
         _ command: InnerTubeCommand,
         body: [String: Any],
         session: StoredSession?,
         expectedAccountID: String?
     ) async throws -> JSON {
+        let turn = accountTurn
         do {
             if session != nil, store.loadActiveAccountID() != expectedAccountID {
                 throw YouTubeTVError.notSignedIn
             }
             return try await rustCall(command, body: body, session: session)
         } catch YouTubeTVError.requestFailed(let statusCode, _) where statusCode == 401 && session != nil {
-            guard let expectedAccountID, store.loadActiveAccountID() == expectedAccountID else {
-                throw YouTubeTVError.notSignedIn
-            }
+            guard let expectedAccountID else { throw YouTubeTVError.notSignedIn }
+            try requireInUse(expectedAccountID, inTurn: turn)
             let renewed = try await renewSession(accountID: expectedAccountID)
-            guard store.loadActiveAccountID() == expectedAccountID else {
-                throw YouTubeTVError.notSignedIn
-            }
+            try requireInUse(expectedAccountID, inTurn: turn)
             return try await rustCall(command, body: body, session: renewed)
         }
     }
@@ -620,7 +634,9 @@ actor TVClientCore: YouTubeTVClient {
             report.stage = .mediaProbe
             let result: MediaProbeResult
             if let deliveryN {
-                result = try await RustCore.probe(playback, n: deliveryN, call: playbackCall)
+                result = try await RustCore.probe(
+                    playback, n: deliveryN, startup: startupSelection?(playback), call: playbackCall
+                )
             } else {
                 result = try await probe(playback)
             }

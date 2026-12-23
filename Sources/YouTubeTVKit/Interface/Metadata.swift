@@ -103,6 +103,12 @@ public struct YouTubeTVUploadsPage: Decodable, Hashable, Sendable {
     }
 }
 
+/// A gate on the listing, separate from the video's type and the viewer's rights.
+public enum YouTubeTVCardAccess: String, Decodable, Hashable, Sendable {
+    case offer
+    case membersOnly = "members_only"
+}
+
 public struct YouTubeTVCard: Identifiable, Decodable, Hashable, Sendable {
     public struct Shelf: Decodable, Hashable, Sendable {
         public let title, kind: String?
@@ -120,6 +126,7 @@ public struct YouTubeTVCard: Identifiable, Decodable, Hashable, Sendable {
     public let contentKind: YouTubeTVContentKind
     public let contentType: String?
     public let isPlayable: Bool?
+    public let access: YouTubeTVCardAccess?
     public let badgeLabels: [String]
     public let shelf: Shelf?
 }

@@ -5,9 +5,14 @@ import YouTubeTVKit
 final class RustHTTPServer: @unchecked Sendable {
     private let process: Process
     private let directory: URL
+    private let responseGate: Pipe?
     let port: UInt16
 
-    init(answers: [Int], bodies: [[String: Any]]? = nil, gatedPlayback: Bool = false) throws {
+    init(
+        answers: [Int], bodies: [[String: Any]]? = nil, gatedPlayback: Bool = false,
+        holdResponse: Bool = false
+    ) throws {
+        responseGate = holdResponse ? Pipe() : nil
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let records = directory.appendingPathComponent("requests.jsonl")
@@ -62,6 +67,8 @@ final class RustHTTPServer: @unchecked Sendable {
                 status, body_answer = 200, {'script': 'var s={signatureTimestamp:20788};'}
             else:
                 status, body_answer = pending.pop(0)
+                if sys.argv[5] == 'true':
+                    sys.stdin.read(1)
             payload = json.dumps(body_answer).encode() if status == 200 or body_answer else b''
             connection.sendall(('HTTP/1.1 %d OK\r\nContent-Length: %d\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n' % (status, len(payload))).encode() + payload)
             connection.close()
@@ -72,7 +79,8 @@ final class RustHTTPServer: @unchecked Sendable {
         let answersJSON = try String(data: JSONSerialization.data(withJSONObject: answers), encoding: .utf8).unwrap()
         process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        process.arguments = ["-c", script, records.path, answersJSON, bodiesJSON, String(gatedPlayback)]
+        process.arguments = ["-c", script, records.path, answersJSON, bodiesJSON, String(gatedPlayback), String(holdResponse)]
+        if let responseGate { process.standardInput = responseGate }
         let output = Pipe()
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
@@ -83,6 +91,10 @@ final class RustHTTPServer: @unchecked Sendable {
             throw YouTubeTVError.invalidResponse
         }
         self.port = port
+    }
+
+    func releaseResponse() throws {
+        try responseGate?.fileHandleForWriting.write(contentsOf: Data([1]))
     }
 
     private var requests: [[String: Any]] {
