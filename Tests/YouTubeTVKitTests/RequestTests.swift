@@ -98,6 +98,40 @@ final class RequestTests: XCTestCase {
         XCTAssertEqual(server.authorizations, ["Bearer Access-1", "Bearer Access-1"])
     }
 
+    func testHomeMovieDestinationsSurvivePagingAndPreserveWatchPosition() async throws {
+        let world = World()
+        world.seed()
+        func tile(_ id: String, select: [String: Any]) -> [String: Any] {
+            ["tileRenderer": [
+                "contentType": "TILE_CONTENT_TYPE_VIDEO", "contentId": id, "onSelectCommand": select,
+            ]]
+        }
+        let first: [String: Any] = [
+            "contents": [
+                tile("movie000001", select: ["watchEndpoint": ["videoId": "movie000001", "startTimeSeconds": 72]]),
+                tile("movie000002", select: ["commandExecutorCommand": ["commands": [
+                    ["feedbackEndpoint": [:]], ["browseEndpoint": ["browseId": "MVmovie000002"]],
+                ]]]),
+                tile("review00001", select: ["watchEndpoint": ["videoId": "review00001"]]),
+            ],
+            "continuation": ["nextContinuationData": ["continuation": "page-2"]],
+        ]
+        let more = ["continuationContents": ["items": [
+            tile("movie000001", select: ["browseEndpoint": ["browseId": "MVmovie000001"]]),
+        ]]]
+        let server = try RustHTTPServer(answers: [200, 200], bodies: [first, more])
+        defer { withExtendedLifetime(server) {} }
+        let client = world.coreClient(server)
+        let page = try await client.homeFeed()
+        XCTAssertEqual(page.videos.map(\.isMovie), [false, true, false])
+        let next = try await client.loadMore(XCTUnwrap(page.continuation))
+        let merged = page.appendingUniqueVideos(next)
+        XCTAssertEqual(merged.videos.map(\.isMovie), [true, true, false])
+        XCTAssertEqual(merged.videos.first?.contentKind.source, "movie_endpoint")
+        XCTAssertEqual(merged.videos.first?.resumePositionSeconds, 72)
+        XCTAssertEqual(server.paths.count, 2)
+    }
+
     func testVisitorDataIsEchoedIntoTheNextControlRequest() async throws {
         let world = World()
         world.seed()
