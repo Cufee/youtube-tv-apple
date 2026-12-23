@@ -57,8 +57,10 @@ final class MetadataTests: XCTestCase {
 
     func testReplayChannelReadsWebHeaderFromJSONOrHTML() async throws {
         let data = #"""
-        {"header":{"pageHeaderRenderer":{"content":{"pageHeaderViewModel":{
+        {"metadata":{"channelMetadataRenderer":{"description":"Full channel description"}},
+         "header":{"pageHeaderRenderer":{"content":{"pageHeaderViewModel":{
           "title":{"dynamicTextViewModel":{"text":{"content":"Example"}}},
+          "description":{"descriptionPreviewViewModel":{"description":{"content":"Full channel"}}},
           "banner":{"imageBannerViewModel":{"image":{"sources":[
             {"url":"https://example.invalid/banner","width":1920,"height":240}
           ]}}},
@@ -75,6 +77,7 @@ final class MetadataTests: XCTestCase {
         XCTAssertEqual(fallback.sources, ["channel_page"])
         for channel in [direct, fallback] {
             XCTAssertEqual(channel.title, "Example")
+            XCTAssertEqual(channel.description, "Full channel description")
             XCTAssertEqual(channel.handle, "@example")
             XCTAssertEqual(channel.subscriberLabel, "42K subscribers")
             XCTAssertEqual(channel.banner?.url.absoluteString, "https://example.invalid/banner")
@@ -249,6 +252,10 @@ final class MetadataTests: XCTestCase {
     func testCardsKeepUnknownVideosButSkipAdsAndNonVideoTiles() async throws {
         let cards = try await World().client.parseCards(json: jsonData(["contents": [
             ["tileRenderer": ["onSelectCommand": ["watchEndpoint": ["videoId": videoID]]]],
+            ["tileRenderer": ["contentId": "UCabcdefghi", "contentType": "TILE_CONTENT_TYPE_VIDEO"]],
+            ["tileRenderer": ["contentId": "ABabcdefghi", "contentType": "TILE_CONTENT_TYPE_VIDEO"]],
+            ["tileRenderer": ["contentId": channelID]],
+            ["tileRenderer": ["contentId": "abcdefghij3", "onSelectCommand": ["browseEndpoint": ["browseId": channelID]]]],
             ["tileRenderer": ["contentId": channelID, "contentType": "TILE_CONTENT_TYPE_CHANNEL"]],
             ["tileRenderer": ["contentId": "PLexample", "contentType": "TILE_CONTENT_TYPE_PLAYLIST"]],
             ["adSlotRenderer": ["inFeedAdLayoutRenderer": ["tileRenderer": ["contentId": "advertisement123"]]]],
@@ -256,7 +263,7 @@ final class MetadataTests: XCTestCase {
                 "videoRenderer": ["videoId": "abcdefghij2", "isPlayable": false],
             ]]],
         ]]))
-        XCTAssertEqual(cards.map(\.id), [videoID, "abcdefghij2"])
+        XCTAssertEqual(cards.map(\.id), [videoID, "UCabcdefghi", "ABabcdefghi", "abcdefghij2"])
         XCTAssertEqual(cards.first?.contentKind.kind, "unknown")
         XCTAssertNil(cards.first?.durationSeconds)
         XCTAssertNil(cards.first?.isPlayable)
