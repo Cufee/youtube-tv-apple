@@ -17,7 +17,7 @@ final class MetadataTests: XCTestCase {
             "videoDetails": ["videoId": videoID],
             "microformat": ["playerMicroformatRenderer": ["publishDate": "2026-01-02T12:34:56Z"]],
         ]
-        let server = try RustHTTPServer(answers: [200, 200, 200, 200, 200, 200], bodies: [visitor, player, player, [:], [:], web])
+        let server = try RustHTTPServer(answers: [200, 200, 200, 200, 200], bodies: [visitor, player, player, [:], web])
         defer { withExtendedLifetime(server) {} }
         let client = YouTubeTV.client(.init(
             keychainServiceName: UUID().uuidString,
@@ -69,7 +69,7 @@ final class MetadataTests: XCTestCase {
         XCTAssertEqual(live.publishedDate, "2026-01-02T12:34:56Z")
         XCTAssertEqual(live.sources.last, "web_microformat")
         let watchPath = "/fixture/watch?v=\(videoID)&hl=en"
-        XCTAssertEqual(server.paths, [visitorPath, playerPath, playerPath, watchPath, watchPath, playerPath])
+        XCTAssertEqual(server.paths, [visitorPath, playerPath, playerPath, watchPath, playerPath])
     }
 
     func testReplayChannelReadsWebHeaderFromJSONOrHTML() async throws {
@@ -277,8 +277,14 @@ final class MetadataTests: XCTestCase {
             ["videoRenderer": ["videoId": "abcdefghij1"]],
             ["continuationItemRenderer": ["continuationEndpoint": ["continuationCommand": ["token": "next+/="]]]],
         ]
+        let homeGrid: [[String: Any]] = [
+            ["videoRenderer": ["videoId": "abcdefghij9"]],
+            ["continuationItemRenderer": ["continuationEndpoint": ["continuationCommand": ["token": "home"]]]],
+        ]
+        let home: [String: Any] = ["selected": false, "content": ["richGridRenderer": ["contents": homeGrid]]]
         let tab: [String: Any] = ["selected": true, "content": ["richGridRenderer": ["contents": grid]]]
-        let first = ["contents": ["twoColumnBrowseResultsRenderer": ["tabs": [["tabRenderer": tab]]]]]
+        let tabs = [["tabRenderer": home], ["tabRenderer": tab]]
+        let first = ["contents": ["twoColumnBrowseResultsRenderer": ["tabs": tabs]]]
         let last = ["onResponseReceivedActions": [["appendContinuationItemsAction": [
             "continuationItems": [["videoRenderer": ["videoId": "abcdefghij0"]]],
         ]]]]
