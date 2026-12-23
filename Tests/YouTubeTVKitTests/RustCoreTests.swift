@@ -101,6 +101,35 @@ final class RustCoreTests: XCTestCase {
         XCTAssertEqual(server.paths.count, 2)
     }
 
+    func testIneligibleGeneratedHLSKeepsProgressivePlayback() async throws {
+        for missingDuration in [true, false] {
+            let media = try RustHTTPServer(answers: [206])
+            defer { withExtendedLifetime(media) {} }
+            let base = "http://127.0.0.1:\(media.port)"
+            var answer = player
+            answer["playabilityStatus"] = ["status": "OK"]
+            var streaming = try XCTUnwrap(answer["streamingData"] as? [String: Any])
+            var formats = try XCTUnwrap(streaming["adaptiveFormats"] as? [[String: Any]])
+            formats[0]["url"] = base + "/video"
+            formats[1]["url"] = base + "/audio"
+            if missingDuration {
+                answer["videoDetails"] = ["videoId": "v1"]
+            } else {
+                formats[0]["contentLength"] = "1201" // No media bytes after the index.
+            }
+            streaming["adaptiveFormats"] = formats
+            streaming["formats"] = [["itag": 18, "url": base + "/progressive", "mimeType": "video/mp4"]]
+            answer["streamingData"] = streaming
+            let visitor = ["responseContext": ["visitorData": "anonymous-visitor"]]
+            let server = try RustHTTPServer(answers: [200, 200], bodies: [visitor, answer])
+            defer { withExtendedLifetime(server) {} }
+            let playback = try await World().coreClient(server, environment: .live).playback(videoID: "v1")
+            XCTAssertNil(playback.hlsManifest)
+            XCTAssertNil(playback.playableAsset)
+            XCTAssertEqual(media.paths, ["/progressive"])
+        }
+    }
+
     func testA401WatchReportIsRenewedAndRetriedInControl() async throws {
         let world = World()
         world.seed()

@@ -351,7 +351,7 @@ enum MP4Index {
         return range
     }
 
-    private static func byteRange(_ text: String) throws -> (start: Int, end: Int) {
+    static func byteRange(_ text: String) throws -> (start: Int, end: Int) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let parts = text.split(separator: "-", omittingEmptySubsequences: false)
         guard parts.count == 2,

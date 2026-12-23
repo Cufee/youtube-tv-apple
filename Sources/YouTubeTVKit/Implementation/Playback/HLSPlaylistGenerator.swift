@@ -14,15 +14,15 @@ enum HLSPlaylistGenerator {
         let formats: [String: YouTubeTVStreamFormat]
     }
 
-    static func renditions(for playback: YouTubeTVPlayback) throws -> (video: [YouTubeTVStreamFormat], audio: [YouTubeTVStreamFormat]) {
+    static func renditions(
+        for playback: YouTubeTVPlayback
+    ) throws -> (video: [YouTubeTVStreamFormat], audio: [YouTubeTVStreamFormat]) {
         guard !playback.isLive else { throw YouTubeTVError.streamsUnavailable }
         let videoFormats = playback.formats.filter { format in
             format.content == .videoOnly
                 && (format.mimeType ?? "").hasPrefix("video/mp4")
                 && Self.isPlayable(format)
-                && format.initRange != nil
-                && format.indexRange != nil
-                && format.contentLength != nil
+                && mediaRanges(format) != nil
         }.sorted { lhs, rhs in
             (lhs.height ?? 0, lhs.fps ?? 0) < (rhs.height ?? 0, rhs.fps ?? 0)
         }
@@ -32,9 +32,7 @@ enum HLSPlaylistGenerator {
             format.content == .audioOnly
                 && (format.mimeType ?? "").hasPrefix("audio/mp4")
                 && Self.isPlayableAudio(format)
-                && format.initRange != nil
-                && format.indexRange != nil
-                && format.contentLength != nil
+                && mediaRanges(format) != nil
         }
         guard !videoFormats.isEmpty, !audioFormats.isEmpty else {
             throw YouTubeTVError.streamsUnavailable
@@ -46,6 +44,9 @@ enum HLSPlaylistGenerator {
         for playback: YouTubeTVPlayback,
         preferredLanguages: [String] = Locale.preferredLanguages
     ) throws -> Playlist {
+        guard let duration = playback.durationSeconds, duration.isFinite, duration > 0 else {
+            throw YouTubeTVError.streamsUnavailable
+        }
         let (videoFormats, audioFormats) = try renditions(for: playback)
         let languagePreferences = preferredLanguages.map { $0.lowercased() }
         func languageRank(_ format: YouTubeTVStreamFormat) -> Int {
@@ -61,7 +62,6 @@ enum HLSPlaylistGenerator {
         } ?? 0
         let defaultAudio = audioFormats[defaultAudioIndex]
 
-        let duration = playback.durationSeconds ?? 0
         var media: [String: String] = [:]
         var formats: [String: YouTubeTVStreamFormat] = [:]
         var master = "#EXTM3U\n#EXT-X-VERSION:7\n"
@@ -145,23 +145,23 @@ enum HLSPlaylistGenerator {
         return url
     }
 
+    private static func mediaRanges(_ format: YouTubeTVStreamFormat) -> (Int, Int, Int, Int)? {
+        guard let initRange = format.initRange, let indexRange = format.indexRange,
+              let length = format.contentLength, length > 0,
+              let initial = try? MP4Index.byteRange(initRange), let index = try? MP4Index.byteRange(indexRange),
+              index.end >= initial.end, index.end < length - 1 else { return nil }
+        let mediaStart = index.end + 1
+        return (initial.start, initial.end - initial.start + 1, mediaStart, length - mediaStart)
+    }
+
     static func mediaPlaylistText(
         for format: YouTubeTVStreamFormat,
         duration: Double,
         streamURL: URL? = nil
     ) throws -> String {
-        guard let initRange = format.initRange,
-              let indexRange = format.indexRange,
-              let contentLength = format.contentLength else {
+        guard let (initStart, initLength, mediaStart, mediaLength) = mediaRanges(format) else {
             throw YouTubeTVError.streamsUnavailable
         }
-        let initParts = initRange.split(separator: "-")
-        let initStart = Int(initParts.first ?? "") ?? 0
-        let initEnd = Int(initParts.last ?? "") ?? 0
-        let initLength = max(0, initEnd - initStart + 1)
-        let indexEnd = Int(indexRange.split(separator: "-").last ?? "") ?? 0
-        let mediaStart = indexEnd + 1
-        let mediaLength = max(0, contentLength - mediaStart)
         let target = max(1, Int(duration.rounded(.up)))
         let seconds = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), duration)
         let address = (streamURL ?? format.url).absoluteString

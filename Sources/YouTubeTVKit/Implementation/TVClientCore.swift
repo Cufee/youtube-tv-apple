@@ -539,6 +539,7 @@ actor TVClientCore: YouTubeTVClient {
             let result = try await probe(playback)
             diagnostic?("media probe: served=\(result.served) attempts=\(result.attempts)")
             guard result.served else {
+                if result.attempts == 0 { report.stage = .resolution }
                 report.httpStatus = result.status
                 throw YouTubeTVError.streamsUnavailable
             }

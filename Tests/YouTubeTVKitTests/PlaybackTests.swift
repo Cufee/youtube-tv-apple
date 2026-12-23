@@ -289,6 +289,24 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(server.paths.count, 2)
     }
 
+    func testAudioAloneReportsNoPlayableStreamWithoutARejection() async throws {
+        var answer = player
+        answer["streamingData"] = ["adaptiveFormats": [[
+            "itag": 140, "mimeType": "audio/mp4", "url": "https://example.invalid/audio",
+        ]]]
+        let server = try RustHTTPServer(answers: [200, 200], bodies: [visitor, answer])
+        defer { withExtendedLifetime(server) {} }
+        let client = World().coreClient(server, environment: .live)
+        let failures = OSAllocatedUnfairLock(initialState: [YouTubeTVPlaybackFailure]())
+        await assertFails(with: .streamsUnavailable) {
+            _ = try await client.playback(videoID: "v1") { failure in failures.withLock { $0.append(failure) } }
+        }
+        let failure = try XCTUnwrap(failures.withLock { $0.first })
+        XCTAssertEqual(failure.stage, .resolution)
+        XCTAssertEqual(failure.category, .noStreams)
+        XCTAssertNil(failure.httpStatus)
+    }
+
     func testFailureDistinguishesEmptyAndCipherOnlyAnswersWithoutLoggingServerText() async throws {
         for ciphered in [false, true] {
             let world = World()
