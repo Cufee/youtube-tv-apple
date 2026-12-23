@@ -59,6 +59,9 @@ final class MetadataTests: XCTestCase {
         let data = #"""
         {"header":{"pageHeaderRenderer":{"content":{"pageHeaderViewModel":{
           "title":{"dynamicTextViewModel":{"text":{"content":"Example"}}},
+          "banner":{"imageBannerViewModel":{"image":{"sources":[
+            {"url":"https://example.invalid/banner","width":1920,"height":240}
+          ]}}},
           "metadata":{"contentMetadataViewModel":{"metadataRows":[{"metadataParts":[
             {"text":{"content":"@example"}}, {"text":{"content":"42K subscribers"}}
           ]}]}}
@@ -74,6 +77,7 @@ final class MetadataTests: XCTestCase {
             XCTAssertEqual(channel.title, "Example")
             XCTAssertEqual(channel.handle, "@example")
             XCTAssertEqual(channel.subscriberLabel, "42K subscribers")
+            XCTAssertEqual(channel.banner?.url.absoluteString, "https://example.invalid/banner")
         }
 
         let videosOnly = page.replacingOccurrences(of: "42K subscribers", with: "15 videos")
