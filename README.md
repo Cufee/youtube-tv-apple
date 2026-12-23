@@ -48,7 +48,7 @@ let related = details.relatedCards
 ```
 
 Swift passes `parts` and the supplied pages to Core. See the
-[Core README](https://github.com/Cufee/youtube-tv-core/blob/v0.9.4/core/README.md#L96-L108)
+[Core README](https://github.com/Cufee/youtube-tv-core/blob/aba8f78d2748db843bfc716a71c4f7e7ba98821f/core/README.md#L96-L108)
 for source selection and fallback rules and the
 [C header](https://github.com/Cufee/youtube-tv-core/blob/v0.9.4/core/include/youtube_tv_core.h)
 for the underlying entry points. During playback,
