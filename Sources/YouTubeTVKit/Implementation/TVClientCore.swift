@@ -543,7 +543,9 @@ actor TVClientCore: YouTubeTVClient {
             guard accountTurn == turn else { throw YouTubeTVError.notSignedIn }
             // The account route can require a probe even when no watch tracking was issued.
             if report.authenticated == false {
-                guard playback.hasPlayableSource else { throw YouTubeTVError.streamsUnavailable }
+                guard playback.playableAsset != nil || playback.directAssetURL?.isUsableMediaURL == true else {
+                    throw YouTubeTVError.streamsUnavailable
+                }
                 return playback
             }
             report.stage = .mediaProbe

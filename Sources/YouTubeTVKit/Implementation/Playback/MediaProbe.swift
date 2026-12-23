@@ -6,12 +6,10 @@ struct MediaProbeResult: Decodable, Sendable {
     let attempts: Int
 }
 
-extension YouTubeTVPlayback {
-    var hasPlayableSource: Bool {
-        if playableAsset != nil { return true }
-        guard let url = directAssetURL else { return false }
-        if url.isFileURL { return FileManager.default.fileExists(atPath: url.path) }
-        return ["https", "http"].contains(url.scheme?.lowercased()) && url.host?.isEmpty == false
+extension URL {
+    var isUsableMediaURL: Bool {
+        if isFileURL { return FileManager.default.fileExists(atPath: path) }
+        return ["https", "http"].contains(scheme?.lowercased()) && host?.isEmpty == false
     }
 }
 

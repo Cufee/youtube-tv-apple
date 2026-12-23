@@ -23,6 +23,7 @@ enum HLSPlaylistGenerator {
                 && (format.mimeType ?? "").hasPrefix("video/mp4")
                 && Self.isPlayable(format)
                 && mediaRanges(format) != nil
+                && format.url.isUsableMediaURL
         }.sorted { lhs, rhs in
             (lhs.height ?? 0, lhs.fps ?? 0) < (rhs.height ?? 0, rhs.fps ?? 0)
         }
@@ -33,6 +34,7 @@ enum HLSPlaylistGenerator {
                 && (format.mimeType ?? "").hasPrefix("audio/mp4")
                 && Self.isPlayableAudio(format)
                 && mediaRanges(format) != nil
+                && format.url.isUsableMediaURL
         }
         guard !videoFormats.isEmpty, !audioFormats.isEmpty else {
             throw YouTubeTVError.streamsUnavailable

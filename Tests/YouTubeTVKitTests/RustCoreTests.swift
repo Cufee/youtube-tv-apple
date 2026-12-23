@@ -104,6 +104,36 @@ final class RustCoreTests: XCTestCase {
         XCTAssertEqual(server.paths.count, 2)
     }
 
+    func testUnusableAdaptiveAddressesCannotProduceAPlayableAsset() async throws {
+        let media = try RustHTTPServer(answers: [206])
+        defer { withExtendedLifetime(media) {} }
+        let base = "http://127.0.0.1:\(media.port)"
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        for (index, address) in [(0, missing.absoluteString), (1, "relative/audio"), (0, "invalid://host/video")] {
+            var answer = player
+            answer["playabilityStatus"] = ["status": "OK"]
+            var streaming = try XCTUnwrap(answer["streamingData"] as? [String: Any])
+            var formats = try XCTUnwrap(streaming["adaptiveFormats"] as? [[String: Any]])
+            formats[0]["url"] = base + "/video"
+            formats[1]["url"] = base + "/audio"
+            formats[index]["url"] = address
+            streaming["adaptiveFormats"] = formats
+            answer["streamingData"] = streaming
+            var fallback = answer
+            streaming["formats"] = [["itag": 18, "url": base + "/progressive", "mimeType": "video/mp4"]]
+            fallback["streamingData"] = streaming
+            let visitor = ["responseContext": ["visitorData": "anonymous-visitor"]]
+            let server = try RustHTTPServer(answers: [200, 200, 200], bodies: [visitor, answer, fallback])
+            defer { withExtendedLifetime(server) {} }
+            let client = World().coreClient(server, environment: .live)
+            await assertFails(with: .streamsUnavailable) { _ = try await client.playback(videoID: "v1") }
+            let playback = try await client.playback(videoID: "v1")
+            XCTAssertNil(playback.playableAsset)
+            XCTAssertEqual(playback.directAssetURL?.path, "/progressive")
+            XCTAssertTrue(media.paths.isEmpty)
+        }
+    }
+
     func testIneligibleGeneratedHLSKeepsProgressivePlayback() async throws {
         for missingDuration in [true, false] {
             let media = try RustHTTPServer(answers: [206])
