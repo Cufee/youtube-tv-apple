@@ -850,6 +850,43 @@ final class PlaybackTests: XCTestCase {
         XCTAssertNil(playback.primedFiles)
     }
 
+    func testStalledReconnectCannotHoldTheRetryOrReplaceItsFallback() async throws {
+        // Like a blocking network call, this task ignores cancellation of its waiter.
+        let (wait, release) = AsyncStream<Void>.makeStream()
+        let stalled = Task.detached { for await _ in wait {} }
+        let failsafe = Task {
+            try await Task.sleep(for: .seconds(5))
+            release.finish()
+        }
+        defer {
+            release.finish()
+            failsafe.cancel()
+        }
+        let finished = expectation(description: "Late media response")
+        let probes = OSAllocatedUnfairLock(initialState: 0)
+        let (client, routes) = try await primedClient(World()) {
+            let first = probes.withLock { count in count += 1; return count == 1 }
+            if first { return jsonData(["ok": false, "error": ["code": "network"]]) }
+            await stalled.value
+            finished.fulfill()
+            return nil
+        }
+        let start = ContinuousClock.now
+        let result = try await client.playback(videoID: "v1")
+        let elapsed = start.duration(to: .now)
+        XCTAssertGreaterThan(elapsed, .seconds(1))
+        XCTAssertLessThan(elapsed, .seconds(3))
+        XCTAssertEqual(result.authorizedAccountID, "page:jane")
+        XCTAssertNil(result.primedFiles)
+        release.finish()
+        await fulfillment(of: [finished], timeout: 1)
+        let cached = try await client.playback(videoID: "v1")
+        XCTAssertEqual(cached.formats.map(\.id), ["18"])
+        XCTAssertNil(cached.primedFiles)
+        XCTAssertEqual(probes.withLock { $0 }, 2)
+        XCTAssertEqual(routes.withLock { $0 }, ["standard", "refresh", "legacy"])
+    }
+
     func testInterruptedSABRDoesNotRetryAfterInvalidationOrAccountChange() async throws {
         for switchAccount in [false, true] {
             let world = World()
@@ -884,6 +921,32 @@ final class PlaybackTests: XCTestCase {
             XCTAssertEqual(probes.withLock { $0 }, 1)
             XCTAssertEqual(routes.withLock { $0 }, ["standard", "refresh"])
         }
+    }
+
+    func testInvalidatingAnInFlightSABRRetryStopsWaitingWithoutFallback() async throws {
+        let started = expectation(description: "Blocked reconnect")
+        let (wait, release) = AsyncStream<Void>.makeStream()
+        let stalled = Task.detached { for await _ in wait {} }
+        defer { release.finish() }
+        let probes = OSAllocatedUnfairLock(initialState: 0)
+        let (client, routes) = try await primedClient(World()) {
+            let first = probes.withLock { count in count += 1; return count == 1 }
+            if first { return jsonData(["ok": false, "error": ["code": "network"]]) }
+            started.fulfill()
+            await stalled.value
+            return nil
+        }
+        let attempt = Task { try await client.playback(videoID: "v1") }
+        await fulfillment(of: [started], timeout: 3)
+        let start = ContinuousClock.now
+        await client.invalidatePlayback(videoID: "v1")
+        do {
+            _ = try await attempt.value
+            XCTFail("The shared delivery was invalidated")
+        } catch is CancellationError {}
+        XCTAssertLessThan(start.duration(to: .now), .seconds(1))
+        XCTAssertEqual(probes.withLock { $0 }, 2)
+        XCTAssertEqual(routes.withLock { $0 }, ["standard", "refresh"])
     }
 
     func testSABRCoreStatusSurvivesErrorMappingAndPreventsRetryOrFallback() async throws {

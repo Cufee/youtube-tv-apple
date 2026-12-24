@@ -16,6 +16,38 @@ extension URL {
 }
 
 extension RustCore {
+    private static let sabrRetryTimeoutMs = 1_500
+
+    /// A system DNS lookup or TCP connect can outlast Core's request deadline. Stop
+    /// waiting for the retry even if the blocking call cannot observe cancellation.
+    private static func retryProbe(
+        _ request: Data, call: @escaping @Sendable (Data) async throws -> Data
+    ) async throws -> Data {
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(sabrRetryTimeoutMs))
+        let (answers, reply) = AsyncStream<Result<Data, Error>>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let worker = Task {
+            do {
+                try Task.checkCancellation()
+                let data = try await call(request)
+                reply.yield(.success(data))
+            } catch { reply.yield(.failure(error)) }
+        }
+        let timer = Task {
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            reply.finish()
+        }
+        defer {
+            reply.finish()
+            timer.cancel()
+            worker.cancel()
+        }
+        var iterator = answers.makeAsyncIterator()
+        let answer = await iterator.next()
+        try Task.checkCancellation()
+        guard let answer else { throw YouTubeTVError.network("SABR retry timed out.") }
+        return try answer.get()
+    }
+
     static func probe(_ playback: YouTubeTVPlayback) async throws -> MediaProbeResult {
         var report = YouTubeTVPlaybackFailure()
         return try await probe(playback, n: nil, report: &report, call: player)
@@ -26,7 +58,7 @@ extension RustCore {
         startup: (video: URL, audio: URL)? = nil,
         retryingSABR: Bool = false,
         report: inout YouTubeTVPlaybackFailure,
-        call: @Sendable (Data) async throws -> Data
+        call: @escaping @Sendable (Data) async throws -> Data
     ) async throws -> MediaProbeResult {
         var input: [String: Any] = [
             "video_id": playback.videoID,
@@ -69,7 +101,7 @@ extension RustCore {
             "options": ["codecs": formats.compactMap(\.codecs), "preferred_languages": Locale.preferredLanguages],
             "retry_ms": retryingSABR ? 0 : 20_000,
             // Cap the extra attempt across all redirects, including a stalled reconnect.
-            "timeout_ms": retryingSABR ? 1_500 : 25_000,
+            "timeout_ms": retryingSABR ? sabrRetryTimeoutMs : 25_000,
         ]
         fields["n"] = n
         if n != nil, let startup, playback.startupVideoID(for: startup) != nil {
@@ -79,7 +111,7 @@ extension RustCore {
             ]
         }
         let request = try JSON.parserRequest("probe", json: nil, fields: fields)
-        let data = try await call(request)
+        let data = try await retryingSABR ? retryProbe(request, call: call) : call(request)
         do {
             return try object(from: data) { code, status in
                 report.coreCode = code
