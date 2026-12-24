@@ -114,7 +114,6 @@ final class PlaybackTests: XCTestCase {
     func testAuthenticatedPlaybackUsesTheCredentialAndSolvesStreamChallenges() async throws {
         let world = World()
         world.seed(expiresIn: 48 * 3600)
-        stubTVApp(in: world)
         var authenticatedPlayer = try JSONSerialization.jsonObject(with: fixture("player_ok")) as! [String: Any]
         authenticatedPlayer["playbackTracking"] = ["videostatsWatchtimeUrl": [
             "baseUrl": "https://s.youtube.com/api/stats/watchtime?ei=Event-1&vm=Monitor-1&of=Origin-1",
@@ -129,9 +128,9 @@ final class PlaybackTests: XCTestCase {
 
         let playback = try await client.playback(videoID: "aaaaaaaaaa1")
 
-        let site = "http://127.0.0.1:\(server.port)"
-        XCTAssertEqual(world.transport.requests.prefix(2).compactMap { $0.url?.absoluteString }, [
-            "\(site)/tv", "\(site)/s/player/abc12345/tv-player-ias.vflset/tv-player-ias.js",
+        XCTAssertTrue(world.transport.requests.isEmpty)
+        XCTAssertEqual(server.paths.filter { !$0.hasPrefix("/youtubei/") }, [
+            "/tv", "/s/player/abc12345/tv-player-ias.vflset/tv-player-ias.js",
         ])
         XCTAssertEqual(playback.formats.map(\.id), ["140", "18", "137"])
         XCTAssertEqual(playback.authorizedAccountID, "page:jane")
@@ -148,11 +147,15 @@ final class PlaybackTests: XCTestCase {
 
     private func sabrAnswer(
         challenges: [String] = [], authenticated: Bool = true, files: [[String: Any]]? = nil,
-        details: [String: Any]? = nil,
+        details: [String: Any]? = nil, script: [String: Any]? = nil,
         url: String = "http://127.0.0.1:54321/session/master.m3u8"
     ) -> Data {
         var answer = player
         if let details { answer["videoDetails"] = details }
+        if let script {
+            answer["script"] = script
+            answer["signature_timestamp"] = script["signature_timestamp"]
+        }
         answer["authenticated"] = authenticated
         answer["delivery_transport"] = "sabr"
         answer["delivery_manifest_url"] = url
@@ -508,6 +511,191 @@ final class PlaybackTests: XCTestCase {
         await fulfillment(of: [prepared], timeout: 3)
         try await client.selectAccount(YouTubeTVAccount(id: "page:jane", name: "Jane"))
         XCTAssertEqual(calls.withLock { $0 }, 1)
+    }
+
+    func testSignedInPlaybackFollowsCorePlayerAcrossCacheExpiryAndRotation() async throws {
+        let expired: TimeInterval = 6 * 3600 + 1
+        for (age, selected, state) in [(30.0, "new-build", "changed"), (expired, "new-build", "changed"),
+                                       (expired, "old-build", "expired")] {
+            let world = World()
+            world.seed(expiresIn: 48 * 3600)
+            // A second TV page lookup sees the old deployment. The same timestamp
+            // can belong to more than one player, so matching it alone is insufficient.
+            stubTVApp(in: world)
+            let prepared = expectation(description: "Previous player prepared")
+            let scriptRequests = OSAllocatedUnfairLock(initialState: [String]())
+            let states = OSAllocatedUnfairLock(initialState: [String]())
+            let answer = sabrAnswer(challenges: ["session"], script: [
+                "player_id": selected, "kind": "downgraded", "signature_timestamp": 20788,
+            ])
+            var environment = world.environment()
+            environment.diagnostic = { message in
+                if message.hasPrefix("player script: ") { states.withLock { $0.append(message) } }
+            }
+            environment.prepareNSig = { _ in prepared.fulfill() }
+            environment.solveNSig = { _, source in ["session": source] }
+            environment.playbackCall = { data in
+                let request = JSON(data: data)
+                switch request["type"].string {
+                case "player_script":
+                    XCTAssertTrue(request["credential"].isNull)
+                    XCTAssertTrue(request["video_id"].isNull)
+                    XCTAssertEqual(request["warm"].bool, false)
+                    let id = request["player_id"].string ?? "old-build"
+                    scriptRequests.withLock { $0.append(id) }
+                    return jsonData(["ok": true, "result": [
+                        "player_id": id, "kind": "downgraded", "signature_timestamp": 20788, "source": id,
+                    ]])
+                case "player":
+                    XCTAssertEqual(request["signed_in"].bool, true)
+                    return answer
+                case "probe":
+                    guard request["n"]["session"].string == selected else {
+                        return jsonData(["ok": false, "error": ["code": "request_failed", "status": 403]])
+                    }
+                    return jsonData(["ok": true, "result": ["served": true, "attempts": 1]])
+                default:
+                    throw YouTubeTVError.invalidResponse
+                }
+            }
+            let client = TVClientCore(configuration: world.configuration, store: world.store, environment: environment)
+            await fulfillment(of: [prepared], timeout: 3)
+            world.clock.advance(age)
+            let playback = try await client.playback(videoID: "v1")
+            XCTAssertEqual(playback.authorizedAccountID, "page:jane")
+            world.clock.advance(601) // Another resolution with the new script still warm.
+            _ = try await client.playback(videoID: "v1")
+            XCTAssertEqual(scriptRequests.withLock { $0 }, ["old-build", selected])
+            XCTAssertEqual(states.withLock { $0 }, ["player script: \(state)", "player script: cached"])
+            XCTAssertTrue(world.transport.requests.isEmpty)
+        }
+    }
+
+    func testWrongPlayerVersionNeverReachesMediaOrPoisonsTheNextLoad() async throws {
+        let world = World()
+        world.seed()
+        let answer = sabrAnswer(challenges: ["session"], script: [
+            "player_id": "expected", "kind": "downgraded", "signature_timestamp": 20788,
+        ])
+        let loads = OSAllocatedUnfairLock(initialState: 0)
+        let probes = OSAllocatedUnfairLock(initialState: 0)
+        var environment = world.environment()
+        environment.playbackCall = { data in
+            let request = JSON(data: data)
+            switch request["type"].string {
+            case "player": return answer
+            case "player_script":
+                XCTAssertEqual(request["player_id"].string, "expected")
+                XCTAssertEqual(request["kind"].string, "downgraded")
+                let count = loads.withLock { $0 += 1; return $0 }
+                return jsonData(["ok": true, "result": [
+                    "player_id": count == 1 ? "wrong" : "expected",
+                    "kind": count == 2 ? "current" : "downgraded",
+                    "signature_timestamp": count == 3 ? 20789 : 20788, "source": "fixture",
+                ]])
+            case "probe":
+                probes.withLock { $0 += 1 }
+                return jsonData(["ok": true, "result": ["served": true, "attempts": 1]])
+            default: throw YouTubeTVError.invalidResponse
+            }
+        }
+        let client = TVClientCore(configuration: world.configuration, store: world.store, environment: environment)
+        for _ in 0..<3 {
+            await assertFails(with: .invalidResponse) { _ = try await client.playback(videoID: "v1") }
+        }
+        XCTAssertEqual(probes.withLock { $0 }, 0)
+        let result = try await client.playback(videoID: "v1")
+        XCTAssertEqual(result.authorizedAccountID, "page:jane")
+        XCTAssertEqual(loads.withLock { $0 }, 4)
+        XCTAssertEqual(probes.withLock { $0 }, 1)
+    }
+
+    func testSharedScriptLoadSurvivesAccountChangeWithoutSharingTheOldPlayback() async throws {
+        let world = World()
+        world.seed(expiresIn: 48 * 3600)
+        world.seed(accountID: "other", accessToken: "Other", expiresIn: 48 * 3600, active: false)
+        let prepared = expectation(description: "Initial public script")
+        let loading = expectation(description: "New script loading")
+        let joined = expectation(description: "Both players selected the new version")
+        joined.expectedFulfillmentCount = 2
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let calls = OSAllocatedUnfairLock(initialState: [String]())
+        let answer = sabrAnswer(challenges: ["session"], script: [
+            "player_id": "new", "kind": "downgraded", "signature_timestamp": 20789,
+        ])
+        var environment = world.environment()
+        environment.diagnostic = { if $0 == "player script: changed" { joined.fulfill() } }
+        environment.prepareNSig = { _ in prepared.fulfill() }
+        environment.playbackCall = { data in
+            let request = JSON(data: data)
+            let type = request["type"].string ?? ""
+            calls.withLock { $0.append(type) }
+            switch type {
+            case "player": return answer
+            case "probe": return jsonData(["ok": true, "result": ["served": true, "attempts": 1]])
+            case "player_script":
+                XCTAssertTrue(request["credential"].isNull)
+                let id = request["player_id"].string ?? "old"
+                if id == "new" {
+                    loading.fulfill()
+                    for await _ in gate {}
+                }
+                return jsonData(["ok": true, "result": [
+                    "player_id": id, "kind": "downgraded", "signature_timestamp": 20789, "source": id,
+                ]])
+            default: throw YouTubeTVError.invalidResponse
+            }
+        }
+        let client = TVClientCore(configuration: world.configuration, store: world.store, environment: environment)
+        await fulfillment(of: [prepared], timeout: 3)
+        world.clock.advance(6 * 3600 + 1)
+        let original = Task {
+            try await client.playback(videoID: "v1") { _ in XCTFail("An obsolete account reported a failure") }
+        }
+        await fulfillment(of: [loading], timeout: 3)
+        try await client.selectAccount(YouTubeTVAccount(id: "other", name: "Other"))
+        let current = Task { try await client.playback(videoID: "v1") }
+        await fulfillment(of: [joined], timeout: 3)
+        release.finish()
+        await assertFails(with: .notSignedIn) { _ = try await original.value }
+        let result = try await current.value
+        XCTAssertEqual(result.authorizedAccountID, "other")
+        XCTAssertEqual(calls.withLock { $0 }, ["player_script", "player", "player_script", "player", "probe"])
+    }
+
+    func testScriptRefusalsKeepTheirStatusAndNeverRetryOrRenewAnAccount() async throws {
+        for signed in [false, true] {
+            for (code, status) in [("network", 403), ("invalid_response", 429), ("auth_required", 401)] {
+                let world = World()
+                if signed { world.seed() }
+                var configuration = world.configuration
+                configuration.preferAnonymousSABR = !signed
+                let answer = sabrAnswer(challenges: ["session"], authenticated: signed, script: [
+                    "player_id": "one", "kind": "downgraded", "signature_timestamp": 20788,
+                ])
+                let calls = OSAllocatedUnfairLock(initialState: [String]())
+                var environment = world.environment()
+                environment.playbackCall = { data in
+                    let request = JSON(data: data)
+                    let type = request["type"].string ?? ""
+                    calls.withLock { $0.append(type) }
+                    if type == "player" { return answer }
+                    XCTAssertTrue(request["credential"].isNull)
+                    return jsonData(["ok": false, "error": ["code": code, "status": status]])
+                }
+                let client = TVClientCore(configuration: configuration, store: world.store, environment: environment)
+                let failures = OSAllocatedUnfairLock(initialState: [YouTubeTVPlaybackFailure]())
+                let result = try? await client.playback(videoID: "v1") { report in
+                    failures.withLock { $0.append(report) }
+                }
+                XCTAssertNil(result)
+                XCTAssertEqual(failures.withLock { $0.map(\.httpStatus) }, [status])
+                XCTAssertEqual(failures.withLock { $0.map(\.coreCode?.rawValue) }, [code])
+                XCTAssertEqual(calls.withLock { $0 }, ["player", "player_script"])
+                XCTAssertTrue(world.transport.requests.isEmpty)
+            }
+        }
     }
 
     func testAuthenticatedSABRProbesOnlyTheDeliveryAndKeepsTracking() async throws {
@@ -1314,7 +1502,8 @@ final class PlaybackTests: XCTestCase {
 
     func testSABRCoreStatusSurvivesErrorMappingAndPreventsRetryOrFallback() async throws {
         let answer = sabrAnswer()
-        for (code, status) in [("network", 401), ("invalid_response", 403), ("request_failed", 407), ("network", 429)] {
+        for (code, status) in [("network", 401), ("invalid_response", 403), ("request_failed", 403),
+                               ("request_failed", 407), ("network", 429)] {
             let world = World()
             world.seed()
             let calls = OSAllocatedUnfairLock(initialState: [String]())

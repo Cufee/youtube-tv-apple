@@ -60,7 +60,26 @@ actor TVClientCore: YouTubeTVClient {
     private var visitorData: String?
     private var signatureTimestamp: (value: Int, fetchedAt: Date)?
     private var downgradedSignatureTimestamp: (value: Int, fetchedAt: Date)?
-    private var downgradedPlayerScript: (source: String, fetchedAt: Date)?
+    /// Core chooses a public player before it sends a playback request. Two
+    /// deployments can share a timestamp, so a timestamp alone is not a cache key.
+    private struct PlayerVersion: Hashable {
+        let id: String
+        let kind: String
+        let timestamp: Int
+
+        init(_ script: JSON) throws {
+            guard let id = script["player_id"].string, !id.isEmpty,
+                  let kind = script["kind"].string, kind == "downgraded" || kind == "current",
+                  let timestamp = script["signature_timestamp"].int, timestamp > 0 else {
+                throw YouTubeTVError.invalidResponse
+            }
+            self.id = id
+            self.kind = kind
+            self.timestamp = timestamp
+        }
+    }
+    private var cachedPlayer: (version: PlayerVersion?, source: String, fetchedAt: Date)?
+    private var scriptLoads: [PlayerVersion: Task<String, Error>] = [:]
     /// Counts the changes of the account in use: each sign-in, switch and sign-out starts the
     /// next turn. Watch reports belong to the turn their tracking was issued in.
     private var accountTurn = 0
@@ -156,22 +175,16 @@ actor TVClientCore: YouTubeTVClient {
 
     /// Share Core's public TV script without requesting a video or sending a credential.
     private func preparePlaybackScript() {
-        guard let prepareNSig, scriptPreparation == nil else { return }
+        guard let prepareNSig, scriptPreparation == nil, scriptLoads.isEmpty else { return }
         if !preferAnonymousSABR {
             guard playbackAccountPolicy != .anonymous, let id = store.loadActiveAccountID(),
                   store.loadSession(accountID: id) != nil else { return }
         }
-        if let cached = downgradedPlayerScript,
-           clock.now().timeIntervalSince(cached.fetchedAt) < Self.signatureTimestampLifetime { return }
+        if freshPlayer != nil { return }
         scriptPreparation = Task(priority: .userInitiated) {
             defer { scriptPreparation = nil }
             do {
-                let request = try JSONSerialization.data(withJSONObject: [
-                    "type": "player_script", "config": coreConfig, "warm": false, "timeout_ms": 5_000,
-                ] as [String: Any])
-                let answer = try RustCore.object(from: await playbackCall(request))
-                guard let source = answer["source"].string, !source.isEmpty else { return }
-                downgradedPlayerScript = (source, clock.now())
+                let source = try await loadCorePlayer(version: nil)
                 await prepareNSig(source)
             } catch {
                 // The ordinary player request can still fetch and solve the script on demand.
@@ -652,8 +665,11 @@ actor TVClientCore: YouTubeTVClient {
         videoID: String, startingAt seconds: TimeInterval,
         onFailure: @Sendable (YouTubeTVPlaybackFailure) -> Void
     ) async throws -> YouTubeTVPlayback {
+        let turn = accountTurn
         do {
             var playback = try await playbackTask(videoID: videoID, startingAt: seconds).value
+            try Task.checkCancellation()
+            guard accountTurn == turn else { throw YouTubeTVError.notSignedIn }
             // A caller can join an in-flight request for another position.
             if let segment = playback.sabrVideoSegment ?? playback.sabrFileSegment,
                playback.sabrStartMilliseconds(at: seconds) == nil || !segment.contains(seconds) {
@@ -662,6 +678,7 @@ actor TVClientCore: YouTubeTVClient {
             }
             return playback
         } catch let failure as ResolutionFailure {
+            guard accountTurn == turn else { throw YouTubeTVError.notSignedIn }
             if !Task.isCancelled { onFailure(failure.report) }
             throw failure.original
         }
@@ -916,7 +933,11 @@ actor TVClientCore: YouTubeTVClient {
             let signatures = delivery == nil ? PlayerParser.signatureChallenges(in: json) : []
             var playerScript = ""
             if !challenges.isEmpty || !signatures.isEmpty {
-                playerScript = try await downgradedPlayerScript()
+                playerScript = try await playbackScript(for: json, turn: turn)
+                try Task.checkCancellation()
+                guard accountTurn == turn else { throw YouTubeTVError.notSignedIn }
+            } else {
+                diagnostic?("player script: unused")
             }
             let solved = challenges.isEmpty ? [:] : try await solveNSig(challenges, playerScript)
             let missing = challenges.filter { solved[$0]?.isEmpty != false }
@@ -960,6 +981,14 @@ actor TVClientCore: YouTubeTVClient {
             }
             let sabr = delivery == nil ? nil : SABRDelivery(n: solved, isSignedInVOD: authenticated && !live)
             return (playback, sabr)
+        } catch let failure as ResolutionFailure {
+            // The shared public fetch has no account. Preserve its status for this
+            // resolution without renewing a user's credential on a script error.
+            try Task.checkCancellation()
+            guard accountTurn == turn else { throw YouTubeTVError.notSignedIn }
+            report.coreCode = failure.report.coreCode
+            report.httpStatus = failure.report.httpStatus
+            throw failure.original
         } catch PlayerError.staleSignatureTimestamp {
             throw Self.playerReloadRequested
         } catch YouTubeTVError.requestFailed(401, _) where report.coreCode == .authRequired && retriesWithRenewedSession && route != .anonymousSABR {
@@ -1121,12 +1150,81 @@ actor TVClientCore: YouTubeTVClient {
         return timestamp
     }
 
-    /// The older TV app's player script, kept for the timestamp and for solving the n values of
-    /// the stream addresses it returns.
+    private var freshPlayer: (version: PlayerVersion?, source: String)? {
+        guard let cachedPlayer,
+              (0..<Self.signatureTimestampLifetime).contains(clock.now().timeIntervalSince(cachedPlayer.fetchedAt))
+        else { return nil }
+        return (cachedPlayer.version, cachedPlayer.source)
+    }
+
+    /// Retrieve the exact public script Core used. A second lookup of the TV page
+    /// can select another deployment even immediately after the player request.
+    private func playbackScript(for answer: JSON, turn: Int) async throws -> String {
+        guard !answer["script"].isNull else {
+            diagnostic?("player script: legacy")
+            return try await downgradedPlayerScript()
+        }
+        let version = try PlayerVersion(answer["script"])
+        if let timestamp = answer["signature_timestamp"].int, timestamp != version.timestamp {
+            throw YouTubeTVError.invalidResponse
+        }
+        if let scriptPreparation { await scriptPreparation.value }
+        try Task.checkCancellation()
+        guard accountTurn == turn else { throw YouTubeTVError.notSignedIn }
+        if let cached = freshPlayer, cached.version == version {
+            diagnostic?("player script: cached")
+            return cached.source
+        }
+        if let cachedPlayer {
+            diagnostic?(cachedPlayer.version == version ? "player script: expired" : "player script: changed")
+        } else {
+            diagnostic?("player script: cold")
+        }
+        if let load = scriptLoads[version] { return try await load.value }
+        let load = Task {
+            defer { scriptLoads[version] = nil }
+            return try await loadCorePlayer(version: version)
+        }
+        scriptLoads[version] = load
+        return try await load.value
+    }
+
+    private func loadCorePlayer(version: PlayerVersion?) async throws -> String {
+        var request: [String: Any] = [
+            "type": "player_script", "config": coreConfig, "warm": false, "timeout_ms": 5_000,
+        ]
+        request["player_id"] = version?.id
+        request["kind"] = version?.kind
+        var report = YouTubeTVPlaybackFailure()
+        let answer: JSON
+        do {
+            let data = try await playbackCall(JSONSerialization.data(withJSONObject: request))
+            answer = try RustCore.object(from: data) { code, status in
+                report.coreCode = code
+                report.httpStatus = status
+            }
+        } catch {
+            throw ResolutionFailure(original: error, report: report)
+        }
+        let actual = answer["player_id"].isNull ? nil : try PlayerVersion(answer)
+        guard let source = answer["source"].string, !source.isEmpty,
+              version == nil || actual == version else { throw YouTubeTVError.invalidResponse }
+        // Keep sharing the prepared String when a six-hour refresh returns the
+        // exact same bytes. A separate copy costs a full comparison on every play.
+        if let actual, let cached = cachedPlayer, cached.version == actual,
+           cached.source.utf8.elementsEqual(source.utf8) {
+            cachedPlayer = (actual, cached.source, clock.now())
+            return cached.source
+        }
+        cachedPlayer = (actual, source, clock.now())
+        downgradedSignatureTimestamp = nil
+        return source
+    }
+
+    /// Watch tracking and older player answers without a script reference.
     private func downgradedPlayerScript() async throws -> String {
         if let scriptPreparation { await scriptPreparation.value }
-        if let cached = downgradedPlayerScript,
-           clock.now().timeIntervalSince(cached.fetchedAt) < Self.signatureTimestampLifetime {
+        if let cached = freshPlayer, cached.version?.kind != "current" {
             return cached.source
         }
 
@@ -1150,7 +1248,7 @@ actor TVClientCore: YouTubeTVClient {
             throw YouTubeTVError.requestFailed(statusCode: script.statusCode, message: "Could not load the YouTube TV player.")
         }
         let source = String(decoding: script.body, as: UTF8.self)
-        downgradedPlayerScript = (source, clock.now())
+        cachedPlayer = (nil, source, clock.now())
         return source
     }
 
