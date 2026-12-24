@@ -670,8 +670,8 @@ actor TVClientCore: YouTubeTVClient {
             let result: MediaProbeResult
             let startup = deliveryN == nil ? nil : startupSelection?(playback)
             if let deliveryN {
-                result = try await RustCore.probe(
-                    playback, n: deliveryN, startup: startup, call: playbackCall
+                result = try await probeSABR(
+                    playback, n: deliveryN, startup: startup, turn: turn, report: &report
                 )
             } else {
                 result = try await probe(playback)
@@ -717,6 +717,37 @@ actor TVClientCore: YouTubeTVClient {
             }
             diagnostic?("playback source failed: core \(failure.stage.rawValue) \(failure.category.rawValue)")
             throw ResolutionFailure(original: error, report: failure)
+        }
+    }
+
+    /// A reset socket or interrupted response can fail before the first fragment arrives.
+    /// Give the same signed delivery one more turn before requesting slower direct files.
+    private func probeSABR(
+        _ playback: YouTubeTVPlayback, n: [String: String], startup: (video: URL, audio: URL)?,
+        turn: Int, report: inout YouTubeTVPlaybackFailure
+    ) async throws -> MediaProbeResult {
+        let start = ContinuousClock.now
+        var retried = false
+        while true {
+            do {
+                return try await RustCore.probe(
+                    playback, n: n, startup: startup, retryingSABR: retried, report: &report, call: playbackCall
+                )
+            } catch {
+                guard let failure = report.classifying(error) else { throw error }
+                let status = failure.httpStatus.flatMap { (100...599).contains($0) ? $0 : nil }
+                diagnostic?("SABR probe failed: \(failure.category.rawValue) \(failure.coreCode?.rawValue ?? "-") \(status ?? 0)")
+                guard !retried, start.duration(to: .now) < .seconds(1),
+                      let accountID = playback.authorizedAccountID, !playback.isLive,
+                      failure.playability == .ok, failure.authenticated == true,
+                      failure.httpStatus == nil,
+                      failure.category == .transport || failure.coreCode == .invalidResponse else { throw error }
+                try Task.checkCancellation()
+                try requireInUse(accountID, inTurn: turn)
+                guard store.loadSession(accountID: accountID) != nil else { throw YouTubeTVError.notSignedIn }
+                report.coreCode = nil
+                retried = true
+            }
         }
     }
 

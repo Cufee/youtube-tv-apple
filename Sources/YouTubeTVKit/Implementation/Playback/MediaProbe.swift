@@ -17,12 +17,15 @@ extension URL {
 
 extension RustCore {
     static func probe(_ playback: YouTubeTVPlayback) async throws -> MediaProbeResult {
-        try await probe(playback, n: nil, call: player)
+        var report = YouTubeTVPlaybackFailure()
+        return try await probe(playback, n: nil, report: &report, call: player)
     }
 
     static func probe(
         _ playback: YouTubeTVPlayback, n: [String: String]?,
         startup: (video: URL, audio: URL)? = nil,
+        retryingSABR: Bool = false,
+        report: inout YouTubeTVPlaybackFailure,
         call: @Sendable (Data) async throws -> Data
     ) async throws -> MediaProbeResult {
         var input: [String: Any] = [
@@ -64,8 +67,9 @@ extension RustCore {
         var fields: [String: Any] = [
             "playback": input,
             "options": ["codecs": formats.compactMap(\.codecs), "preferred_languages": Locale.preferredLanguages],
-            "retry_ms": 20_000,
-            "timeout_ms": 25_000,
+            "retry_ms": retryingSABR ? 0 : 20_000,
+            // Cap the extra attempt across all redirects, including a stalled reconnect.
+            "timeout_ms": retryingSABR ? 1_500 : 25_000,
         ]
         fields["n"] = n
         if n != nil, let startup, playback.startupVideoID(for: startup) != nil {
@@ -76,10 +80,12 @@ extension RustCore {
         }
         let request = try JSON.parserRequest("probe", json: nil, fields: fields)
         let data = try await call(request)
-        var authRequired = false
         do {
-            return try object(from: data) { code, _ in authRequired = code == .authRequired }.decodeMetadata()
-        } catch where n != nil && authRequired {
+            return try object(from: data) { code, status in
+                report.coreCode = code
+                report.httpStatus = status
+            }.decodeMetadata()
+        } catch where n != nil && report.coreCode == .authRequired {
             throw YouTubeTVError.notSignedIn
         }
     }
