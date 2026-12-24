@@ -1,15 +1,14 @@
 import Foundation
 
 struct MediaProbeResult: Decodable, Sendable {
-    // Optional segment metadata is decoded separately. It cannot invalidate a served probe.
-    private enum CodingKeys: CodingKey { case served, status, attempts, kind, itag }
+    // Optional startup metadata is decoded separately. It cannot invalidate a served probe.
+    private enum CodingKeys: CodingKey { case served, status, attempts }
 
     let served: Bool
     let status: Int?
     let attempts: Int
-    var kind: String? = nil
-    var itag: String? = nil
-    var sabrVideoSegment: Range<TimeInterval>?
+    var confirmedStartup: SABRStartup?
+    var sabrSegment: Range<TimeInterval>?
 }
 
 extension URL {
@@ -59,7 +58,7 @@ extension RustCore {
 
     static func probe(
         _ playback: YouTubeTVPlayback, n: [String: String]?,
-        startup: (video: URL, audio: URL)? = nil,
+        startup: SABRStartup? = nil,
         startingAt seconds: TimeInterval = 0,
         retryingSABR: Bool = false,
         report: inout YouTubeTVPlaybackFailure,
@@ -109,16 +108,8 @@ extension RustCore {
             "timeout_ms": retryingSABR ? sabrRetryTimeoutMs : 25_000,
         ]
         fields["n"] = n
-        var startMs: Int?
-        if n != nil, let startup, playback.startupVideoID(for: startup) != nil {
-            fields["sabr_startup"] = [
-                "video_url": startup.video.absoluteString,
-                "audio_url": startup.audio.absoluteString,
-            ]
-        } else if n != nil {
-            startMs = playback.sabrStartMilliseconds(at: seconds)
-            fields["sabr_start_ms"] = startMs
-        }
+        let startMs = playback.sabrStartMilliseconds(at: seconds)
+        startup?.addFields(to: &fields, startMs: startMs)
         let request = try JSON.parserRequest("probe", json: nil, fields: fields)
         let data = try await retryingSABR ? retryProbe(request, call: call) : call(request)
         do {
@@ -127,7 +118,12 @@ extension RustCore {
                 report.httpStatus = status
             }
             var result: MediaProbeResult = try response.decodeMetadata()
-            result.sabrVideoSegment = playback.sabrVideoSegment(in: response, requestedMs: startMs)
+            if let startup, result.served {
+                if case .files(_, let itag) = startup,
+                   response["kind"].string != "sabr" || response["itag"].string != itag { return result }
+                result.confirmedStartup = startup
+                result.sabrSegment = startup.segment(in: response, requestedMs: startMs, duration: playback.durationSeconds)
+            }
             return result
         } catch where n != nil && report.coreCode == .authRequired {
             throw YouTubeTVError.notSignedIn
@@ -142,24 +138,59 @@ extension YouTubeTVPlayback {
         return Int(exactly: (seconds * 1_000).rounded(.down))
     }
 
-    func sabrVideoSegment(in response: JSON, requestedMs: Int?) -> Range<TimeInterval>? {
+    func sabrStartup(for files: (video: URL, audio: URL)?) -> SABRStartup {
+        guard let files, files.video != files.audio,
+              formats.contains(where: { $0.content == .audioOnly && $0.url == files.audio }),
+              let video = formats.first(where: { $0.content == .videoOnly && $0.url == files.video }) else { return .hls }
+        return .files(files, itag: video.id)
+    }
+}
+
+/// A cached delivery can query the original probe's confirmed selection without probing again.
+enum SABRStartup: Sendable {
+    case hls
+    case files((video: URL, audio: URL), itag: String)
+
+    func addFields(to fields: inout [String: Any], startMs: Int?) {
+        switch self {
+        case .hls:
+            fields["sabr_start_ms"] = startMs
+        case .files(let files, _):
+            fields["sabr_startup"] = [
+                "video_url": files.video.absoluteString,
+                "audio_url": files.audio.absoluteString,
+            ]
+            fields["sabr_file_start_ms"] = startMs
+        }
+    }
+
+    func segment(in response: JSON, requestedMs: Int?, duration: TimeInterval?) -> Range<TimeInterval>? {
         struct Segment: Decodable {
             let startMs: Int
             let endMs: Int
         }
-        guard let requestedMs, requestedMs > 0, let durationSeconds, durationSeconds.isFinite,
-              let segment: Segment = try? response["sabr_video_segment"].decodeMetadata(),
+        guard let requestedMs, requestedMs > 0, let duration, duration.isFinite else { return nil }
+        let raw: JSON
+        switch self {
+        case .hls:
+            raw = response["sabr_video_segment"]
+        case .files(_, let itag):
+            raw = response["sabr_file_segment"]
+            guard UInt(itag) != nil, raw["itag"].string == itag else { return nil }
+        }
+        guard let segment: Segment = try? raw.decodeMetadata(),
               segment.startMs >= 0, segment.startMs <= requestedMs, requestedMs < segment.endMs else { return nil }
         let start = TimeInterval(segment.startMs) / 1_000
         let end = TimeInterval(segment.endMs) / 1_000
         // The player response reports duration in whole seconds.
-        guard start < end, end <= durationSeconds + 1 else { return nil }
+        guard start < end, end <= duration + 1 else { return nil }
         return start..<end
     }
 
-    func startupVideoID(for files: (video: URL, audio: URL)) -> String? {
-        guard files.video != files.audio,
-              formats.contains(where: { $0.content == .audioOnly && $0.url == files.audio }) else { return nil }
-        return formats.first { $0.content == .videoOnly && $0.url == files.video }?.id
+    func setSegment(_ segment: Range<TimeInterval>?, on playback: inout YouTubeTVPlayback) {
+        switch self {
+        case .hls: playback.sabrVideoSegment = segment
+        case .files: playback.sabrFileSegment = segment
+        }
     }
 }

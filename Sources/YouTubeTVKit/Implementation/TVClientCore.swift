@@ -79,7 +79,7 @@ actor TVClientCore: YouTubeTVClient {
         let n: [String: String]
         let isSignedInVOD: Bool
     }
-    private typealias Resolution = (playback: YouTubeTVPlayback, recovery: PlaybackRoute?, signedInSABRHLS: Bool)
+    private typealias Resolution = (playback: YouTubeTVPlayback, recovery: PlaybackRoute?, signedInSABR: SABRStartup?)
     private var playbackCache: [String: (result: Resolution, turn: Int, at: Date)] = [:]
     private var playbackRecovery: [String: (route: PlaybackRoute, turn: Int)] = [:]
 
@@ -607,10 +607,10 @@ actor TVClientCore: YouTubeTVClient {
             guard let url = playback.hlsManifest?.url, url.host == "127.0.0.1",
                   url.path.hasPrefix("/d/") else { return playback }
             var fields: [String: Any] = ["url": url.absoluteString]
-            let startMs = cached.signedInSABRHLS ? playback.sabrStartMilliseconds(at: seconds) : nil
-            if let startMs {
+            let startMs = playback.sabrStartMilliseconds(at: seconds)
+            if let startup = cached.signedInSABR, let startMs {
                 fields["video_id"] = videoID
-                fields["sabr_start_ms"] = startMs
+                startup.addFields(to: &fields, startMs: startMs)
             }
             let request = try JSON.parserRequest("delivery_status", json: nil, fields: fields)
             let status = try RustCore.object(from: try await playbackCall(request))
@@ -618,7 +618,10 @@ actor TVClientCore: YouTubeTVClient {
             try Task.checkCancellation()
             guard accountTurn == turn else { throw YouTubeTVError.notSignedIn }
             if status["valid"].bool == true {
-                playback.sabrVideoSegment = playback.sabrVideoSegment(in: status, requestedMs: startMs)
+                if let startup = cached.signedInSABR {
+                    let segment = startup.segment(in: status, requestedMs: startMs, duration: playback.durationSeconds)
+                    startup.setSegment(segment, on: &playback)
+                }
                 return playback
             }
             playbackCache[videoID] = nil
@@ -630,6 +633,7 @@ actor TVClientCore: YouTubeTVClient {
         // The segment describes one request. A cached delivery may resume anywhere.
         let playback = result.playback
         result.playback.sabrVideoSegment = nil
+        result.playback.sabrFileSegment = nil
         playbackCache[videoID] = (result, turn, clock.now())
         return playback
     }
@@ -651,9 +655,10 @@ actor TVClientCore: YouTubeTVClient {
         do {
             var playback = try await playbackTask(videoID: videoID, startingAt: seconds).value
             // A caller can join an in-flight request for another position.
-            if let segment = playback.sabrVideoSegment,
+            if let segment = playback.sabrVideoSegment ?? playback.sabrFileSegment,
                playback.sabrStartMilliseconds(at: seconds) == nil || !segment.contains(seconds) {
                 playback.sabrVideoSegment = nil
+                playback.sabrFileSegment = nil
             }
             return playback
         } catch let failure as ResolutionFailure {
@@ -698,16 +703,13 @@ actor TVClientCore: YouTubeTVClient {
                 guard playback.playableAsset != nil || playback.directAssetURL?.isUsableMediaURL == true else {
                     throw YouTubeTVError.streamsUnavailable
                 }
-                return (playback, recovery, false)
+                return (playback, recovery, nil)
             }
             report.stage = .mediaProbe
             let result: MediaProbeResult
-            let startup = delivery == nil ? nil : startupSelection?(playback)
-            let startupID = startup.flatMap { playback.startupVideoID(for: $0) }
-            let signedInSABRHLS = delivery?.isSignedInVOD == true && startupID == nil
             if let delivery {
                 result = try await probeSABR(
-                    playback, delivery: delivery, startup: startup, startingAt: seconds, turn: turn, report: &report
+                    playback, delivery: delivery, startingAt: seconds, turn: turn, report: &report
                 )
             } else {
                 result = try await probe(playback)
@@ -718,12 +720,13 @@ actor TVClientCore: YouTubeTVClient {
                 report.httpStatus = result.status
                 throw YouTubeTVError.streamsUnavailable
             }
-            if signedInSABRHLS { playback.sabrVideoSegment = result.sabrVideoSegment }
+            let signedInSABR = delivery?.isSignedInVOD == true ? result.confirmedStartup : nil
+            signedInSABR?.setSegment(result.sabrSegment, on: &playback)
             // The selected files actually served both first fragments. An open failure
             // after this point can be local to the delivery. Refresh that pair once
             // before trying the slower signed-in direct files on another failure.
-            if let startup, let startupID, result.kind == "sabr", startupID == result.itag {
-                playback.primedFiles = startup
+            if case .files(let files, _) = result.confirmedStartup {
+                playback.primedFiles = files
                 if route == .standard, recovery == .signedInLegacy { recovery = .signedInRefresh }
             }
             try Task.checkCancellation()
@@ -732,7 +735,7 @@ actor TVClientCore: YouTubeTVClient {
             if playback.authorizedAccountID != nil, let tracking = playback.watchTracking {
                 remember(tracking, videoID: videoID)
             }
-            return (playback, recovery, signedInSABRHLS)
+            return (playback, recovery, signedInSABR)
         } catch {
             guard let failure = report.classifying(error) else { throw error }
             if let recovery, failure.coreCode != .authRequired,
@@ -759,9 +762,10 @@ actor TVClientCore: YouTubeTVClient {
     /// A reset socket or interrupted response can fail before the first fragment arrives.
     /// Give the same signed delivery one more turn before requesting slower direct files.
     private func probeSABR(
-        _ playback: YouTubeTVPlayback, delivery: SABRDelivery, startup: (video: URL, audio: URL)?,
+        _ playback: YouTubeTVPlayback, delivery: SABRDelivery,
         startingAt seconds: TimeInterval, turn: Int, report: inout YouTubeTVPlaybackFailure
     ) async throws -> MediaProbeResult {
+        let startup = playback.sabrStartup(for: startupSelection?(playback))
         let start = ContinuousClock.now
         var startSeconds = delivery.isSignedInVOD ? seconds : 0
         var retried = false

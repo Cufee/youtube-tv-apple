@@ -210,7 +210,7 @@ public protocol YouTubeTVPlaybackClient: Sendable {
         videoID: YouTubeTVVideo.ID, onFailure: @Sendable (YouTubeTVPlaybackFailure) -> Void
     ) async throws -> YouTubeTVPlayback
 
-    /// Hints where to prime a new signed-in SABR HLS delivery. The player still needs to seek.
+    /// Hints where to start signed-in SABR playback. The player still needs to seek.
     /// Callers share any existing preparation or cached result regardless of the hint.
     func playback(
         videoID: YouTubeTVVideo.ID, startingAt seconds: TimeInterval,
@@ -863,6 +863,9 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
     /// The signed-in SABR HLS video segment containing the requested start time, in seconds.
     /// Nil when the segment is unknown. The player chooses where to seek.
     public internal(set) var sabrVideoSegment: Range<TimeInterval>?
+    /// The WebM cue interval containing the requested start time for the signed-in SABR
+    /// video in `primedFiles`, in seconds. Nil when unknown. The player chooses where to seek.
+    public internal(set) var sabrFileSegment: Range<TimeInterval>?
     /// Opaque transport of a generated HLS manifest. Keep the playback value alive while playing.
     public var playableAsset: YouTubeTVPlayableAsset?
 
@@ -913,6 +916,7 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
             && lhs.watchTracking == rhs.watchTracking && lhs.authorizedAccountID == rhs.authorizedAccountID
             && lhs.primedFiles?.video == rhs.primedFiles?.video && lhs.primedFiles?.audio == rhs.primedFiles?.audio
             && lhs.sabrVideoSegment == rhs.sabrVideoSegment
+            && lhs.sabrFileSegment == rhs.sabrFileSegment
     }
 
     public func hash(into hasher: inout Hasher) {
@@ -922,6 +926,7 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
         hasher.combine(expiresAt)
         hasher.combine(authorizedAccountID)
         hasher.combine(sabrVideoSegment)
+        hasher.combine(sabrFileSegment)
     }
 
 }
