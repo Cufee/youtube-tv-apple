@@ -148,9 +148,11 @@ final class PlaybackTests: XCTestCase {
 
     private func sabrAnswer(
         challenges: [String] = [], authenticated: Bool = true, files: [[String: Any]]? = nil,
+        details: [String: Any]? = nil,
         url: String = "http://127.0.0.1:54321/session/master.m3u8"
     ) -> Data {
         var answer = player
+        if let details { answer["videoDetails"] = details }
         answer["authenticated"] = authenticated
         answer["delivery_transport"] = "sabr"
         answer["delivery_manifest_url"] = url
@@ -532,6 +534,7 @@ final class PlaybackTests: XCTestCase {
             }
             XCTAssertEqual(input["type"].string, "probe")
             XCTAssertTrue(input["sabr_startup"].isNull)
+            XCTAssertFalse(input.hasKey("sabr_start_ms"))
             XCTAssertEqual(input["n"].rawValue as? [String: String], ["delivery": "resolved"])
             XCTAssertEqual(input["playback"]["hls_manifest_url"].string, "http://127.0.0.1:54321/session/master.m3u8")
             XCTAssertTrue(input["playback"]["formats"].array.isEmpty)
@@ -545,6 +548,113 @@ final class PlaybackTests: XCTestCase {
         XCTAssertTrue(playback.formats.isEmpty)
         XCTAssertEqual(playback.authorizedAccountID, "page:jane")
         XCTAssertNotNil(playback.watchTracking)
+    }
+
+    func testResumeHintOnlyPrimesSignedInSABRHLSInsideKnownDuration() async throws {
+        let vod = sabrAnswer()
+        let cases: [(TimeInterval, Data, Bool, Int?)] = [
+            (12.3459, vod, true, 12_345),
+            (0.5, vod, true, nil), (0, vod, true, nil), (-1, vod, true, nil),
+            (199.5, vod, true, nil), (200, vod, true, nil), (201, vod, true, nil),
+            (.nan, vod, true, nil), (.infinity, vod, true, nil), (.greatestFiniteMagnitude, vod, true, nil),
+            (10, sabrAnswer(details: ["videoId": "v1"]), true, nil),
+            (10, sabrAnswer(details: ["videoId": "v1", "lengthSeconds": "inf"]), true, nil),
+            (1e18, sabrAnswer(details: ["videoId": "v1", "lengthSeconds": "1e20"]), true, nil),
+            (10, sabrAnswer(details: ["videoId": "v1", "lengthSeconds": "200", "isLiveContent": true]), true, nil),
+            (10, sabrAnswer(details: ["videoId": "v1", "lengthSeconds": "200", "isLive": true]), true, nil),
+            (10, sabrAnswer(authenticated: false), false, nil),
+        ]
+        for (seconds, answer, signedIn, expected) in cases {
+            let world = World()
+            if signedIn { world.seed() }
+            var configuration = world.configuration
+            configuration.preferAnonymousSABR = true
+            let calls = OSAllocatedUnfairLock(initialState: [String]())
+            var environment = world.environment()
+            environment.playbackCall = { data in
+                let request = JSON(data: data)
+                let type = try XCTUnwrap(request["type"].string)
+                calls.withLock { $0.append(type) }
+                if type == "player" {
+                    XCTAssertFalse(request.hasKey("sabr_start_ms"))
+                    return answer
+                }
+                XCTAssertEqual(request.hasKey("sabr_start_ms"), expected != nil)
+                XCTAssertEqual(request["sabr_start_ms"].rawValue as? Int, expected)
+                XCTAssertFalse(request["playback"].hasKey("sabr_start_ms"))
+                return jsonData(["ok": true, "result": ["served": true, "attempts": 1]])
+            }
+            let client: any YouTubeTVPlaybackClient = TVClientCore(
+                configuration: configuration, store: world.store, environment: environment
+            )
+            _ = try await client.playback(videoID: "v1", startingAt: seconds)
+            XCTAssertEqual(calls.withLock { $0 }, ["player", "probe"])
+        }
+    }
+
+    func testResumeHintBelongsToTheResolutionThatStartedIt() async throws {
+        let world = World()
+        world.seed()
+        world.seed(accountID: "another", accessToken: "Access-2", active: false)
+        let first = sabrAnswer()
+        let second = sabrAnswer(details: ["videoId": "v2", "lengthSeconds": "200"])
+        let started = expectation(description: "First resolution waiting on its player")
+        let (wait, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let calls = OSAllocatedUnfairLock(initialState: [Data]())
+        var environment = world.environment()
+        environment.playbackCall = { data in
+            calls.withLock { $0.append(data) }
+            let request = JSON(data: data)
+            if request["type"].string == "player" {
+                if request["video_id"].string == "v2" { return second }
+                if request["credential"]["access_token"].string == "Access-1" {
+                    started.fulfill()
+                    for await _ in wait {}
+                }
+                return first
+            }
+            return jsonData(["ok": true, "result": ["served": true, "attempts": 1]])
+        }
+        let client = TVClientCore(configuration: world.configuration, store: world.store, environment: environment)
+        let original = Task { try await client.playback(videoID: "v1", startingAt: 11) }
+        await fulfillment(of: [started], timeout: 3)
+        _ = try await client.playback(videoID: "v2", startingAt: 22)
+        // Join on the actor before the released player can resume there.
+        func join(_ client: isolated TVClientCore) async throws -> YouTubeTVPlayback {
+            release.finish()
+            return try await client.playback(videoID: "v1", startingAt: 33, onFailure: { _ in })
+        }
+        let joined = try await join(client)
+        let result = try await original.value
+        XCTAssertEqual(joined, result)
+        _ = try await client.playback(videoID: "v1", startingAt: 44)
+        try await client.selectAccount(YouTubeTVAccount(id: "another", name: "Other"))
+        await client.prepare(videoID: "v1")
+        let prepared = try await client.playback(videoID: "v1", startingAt: 55)
+        XCTAssertEqual(prepared.authorizedAccountID, "another")
+        let requests = calls.withLock { $0 }.map(JSON.init(data:))
+        XCTAssertEqual(requests.compactMap { $0["type"].string }, ["player", "player", "probe", "probe", "player", "probe"])
+        let probes = requests.filter { $0["type"].string == "probe" }
+        XCTAssertEqual(probes.map { $0["playback"]["video_id"].string }, ["v2", "v1", "v1"])
+        XCTAssertEqual(probes.map { $0["sabr_start_ms"].int }, [22_000, 11_000, nil])
+    }
+
+    func testResumeHintDefaultsToExistingClientFailureReporting() async {
+        struct IndependentClient: YouTubeTVPlaybackClient {
+            func playback(videoID: String) async throws -> YouTubeTVPlayback {
+                throw YouTubeTVError.streamsUnavailable
+            }
+            func prepare(videoID: String) async {}
+        }
+        let client: any YouTubeTVPlaybackClient = IndependentClient()
+        let reports = OSAllocatedUnfairLock(initialState: [YouTubeTVPlaybackFailure.Category]())
+        await assertFails(with: .streamsUnavailable) {
+            _ = try await client.playback(videoID: "v1", startingAt: 10) { report in
+                reports.withLock { $0.append(report.category) }
+            }
+        }
+        XCTAssertEqual(reports.withLock { $0 }, [.noStreams])
     }
 
     private let startupVideo = URL(string: "http://127.0.0.1:54321/session/files/0")!
@@ -600,18 +710,20 @@ final class PlaybackTests: XCTestCase {
                     return answer
                 }
                 if selection?.0 == video, selection?.1 == audio {
+                    XCTAssertFalse(input.hasKey("sabr_start_ms"))
                     XCTAssertEqual(input["sabr_startup"].rawValue as? [String: String], [
                         "video_url": video.absoluteString, "audio_url": audio.absoluteString,
                     ])
                 } else {
                     XCTAssertTrue(input["sabr_startup"].isNull)
+                    XCTAssertEqual(input["sabr_start_ms"].int, 30_000)
                 }
                 XCTAssertTrue(input["playback"]["formats"].array.isEmpty)
                 XCTAssertEqual(input["n"].rawValue as? [String: String], [:])
                 return probe
             }
             let client = TVClientCore(configuration: configuration, store: world.store, environment: environment)
-            let playback = try await client.playback(videoID: "v1")
+            let playback = try await client.playback(videoID: "v1", startingAt: 30)
             XCTAssertEqual(calls.withLock { $0 }, ["player", "selection", "probe"])
             XCTAssertEqual(playback.authorizedAccountID, "page:jane")
             XCTAssertNotNil(playback.watchTracking)
@@ -769,13 +881,12 @@ final class PlaybackTests: XCTestCase {
     }
 
     func testInterruptedSABRStartupReusesTheSignedDeliveryAndSelection() async throws {
-        for files in [false, true] {
+        for (files, code) in [(false, "invalid_response"), (false, "network"), (true, "network")] {
             let world = World()
             world.seed()
             let answer = files ? startupAnswer : sabrAnswer()
             let video = startupVideo, audio = startupAudio
-            let code = files ? "network" : "invalid_response"
-            let category = files ? "transport" : "invalidResponse"
+            let category = code == "network" ? "transport" : "invalidResponse"
             let calls = OSAllocatedUnfairLock(initialState: [String]())
             let log = OSAllocatedUnfairLock(initialState: [String]())
             var configuration = world.configuration
@@ -800,6 +911,9 @@ final class PlaybackTests: XCTestCase {
                 XCTAssertEqual(request["playback"]["hls_manifest_url"].string, "http://127.0.0.1:54321/session/master.m3u8")
                 XCTAssertEqual(request["sabr_startup"]["video_url"].string, files ? video.absoluteString : nil)
                 XCTAssertEqual(request["sabr_startup"]["audio_url"].string, files ? audio.absoluteString : nil)
+                let useHint = !files && (count == 3 || code == "network")
+                XCTAssertEqual(request.hasKey("sabr_start_ms"), useHint)
+                XCTAssertEqual(request["sabr_start_ms"].int, useHint ? 42_125 : nil)
                 XCTAssertEqual(request["n"].rawValue as? [String: String], [:])
                 XCTAssertEqual(request["timeout_ms"].int, count == 3 ? 25_000 : 1_500)
                 XCTAssertEqual(request["retry_ms"].int, count == 3 ? 20_000 : 0)
@@ -811,7 +925,9 @@ final class PlaybackTests: XCTestCase {
                 ]])
             }
             let client = TVClientCore(configuration: configuration, store: world.store, environment: environment)
-            let result = try await client.playback(videoID: "v1") { _ in XCTFail("Recovery is not a terminal failure") }
+            let result = try await client.playback(videoID: "v1", startingAt: 42.125) { _ in
+                XCTFail("Recovery is not a terminal failure")
+            }
             XCTAssertEqual(result.primedFiles?.video, files ? video : nil)
             XCTAssertEqual(result.primedFiles?.audio, files ? audio : nil)
             XCTAssertEqual(result.authorizedAccountID, "page:jane")
@@ -964,7 +1080,9 @@ final class PlaybackTests: XCTestCase {
             }
             let client = TVClientCore(configuration: world.configuration, store: world.store, environment: environment)
             let reports = OSAllocatedUnfairLock(initialState: [YouTubeTVPlaybackFailure]())
-            let playback = try? await client.playback(videoID: "v1") { report in reports.withLock { $0.append(report) } }
+            let playback = try? await client.playback(videoID: "v1", startingAt: 15) { report in
+                reports.withLock { $0.append(report) }
+            }
             XCTAssertNil(playback)
             XCTAssertEqual(reports.withLock { $0.map(\.httpStatus) }, [status])
             XCTAssertEqual(reports.withLock { $0.map(\.coreCode?.rawValue) }, [code])
@@ -985,8 +1103,10 @@ final class PlaybackTests: XCTestCase {
             let input = JSON(data: request)
             if input["type"].string == "probe" {
                 XCTAssertEqual(input["n"].rawValue as? [String: String], [:])
+                XCTAssertEqual(input["sabr_start_ms"].int, 21_000)
                 return jsonData(["ok": true, "result": ["served": false, "attempts": 1, "status": 503]])
             }
+            XCTAssertFalse(input.hasKey("sabr_start_ms"))
             calls.withLock { $0.append(request) }
             if input["sabr"].string == "host" { return answer }
             XCTAssertEqual(input["sabr"].bool, false)
@@ -994,7 +1114,7 @@ final class PlaybackTests: XCTestCase {
             return fallback
         }
         let client = TVClientCore(configuration: world.configuration, store: world.store, environment: environment)
-        let playback = try await client.playback(videoID: "v1")
+        let playback = try await client.playback(videoID: "v1", startingAt: 21)
         XCTAssertEqual(playback.formats.map(\.id), ["18"])
         XCTAssertEqual(playback.authorizedAccountID, "page:jane")
         let credentials = calls.withLock { $0 }.map { JSON(data: $0)["credential"].rawValue as? NSDictionary }

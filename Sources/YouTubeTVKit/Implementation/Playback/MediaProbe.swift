@@ -56,6 +56,7 @@ extension RustCore {
     static func probe(
         _ playback: YouTubeTVPlayback, n: [String: String]?,
         startup: (video: URL, audio: URL)? = nil,
+        startingAt seconds: TimeInterval = 0,
         retryingSABR: Bool = false,
         report: inout YouTubeTVPlaybackFailure,
         call: @escaping @Sendable (Data) async throws -> Data
@@ -109,6 +110,10 @@ extension RustCore {
                 "video_url": startup.video.absoluteString,
                 "audio_url": startup.audio.absoluteString,
             ]
+        } else if n != nil, let duration = playback.durationSeconds, duration.isFinite,
+                  seconds.isFinite, seconds > 0.5, seconds < duration - 0.5,
+                  let milliseconds = Int(exactly: (seconds * 1_000).rounded(.down)) {
+            fields["sabr_start_ms"] = milliseconds
         }
         let request = try JSON.parserRequest("probe", json: nil, fields: fields)
         let data = try await retryingSABR ? retryProbe(request, call: call) : call(request)

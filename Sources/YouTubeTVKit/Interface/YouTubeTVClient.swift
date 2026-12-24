@@ -210,6 +210,13 @@ public protocol YouTubeTVPlaybackClient: Sendable {
         videoID: YouTubeTVVideo.ID, onFailure: @Sendable (YouTubeTVPlaybackFailure) -> Void
     ) async throws -> YouTubeTVPlayback
 
+    /// Hints where to prime a new signed-in SABR HLS delivery. The player still needs to seek.
+    /// Callers share any existing preparation or cached result regardless of the hint.
+    func playback(
+        videoID: YouTubeTVVideo.ID, startingAt seconds: TimeInterval,
+        onFailure: @Sendable (YouTubeTVPlaybackFailure) -> Void
+    ) async throws -> YouTubeTVPlayback
+
     /// Starts resolving a video without changing the active account or beginning playback. A
     /// later `playback(videoID:)` shares the same in-flight work and its completed result. This
     /// is an optional latency hint and returns after scheduling, not after the network finishes.
@@ -241,6 +248,17 @@ public protocol YouTubeTVWatchReporting: Sendable {
 }
 
 public extension YouTubeTVPlaybackClient {
+    func playback(videoID: YouTubeTVVideo.ID, startingAt seconds: TimeInterval) async throws -> YouTubeTVPlayback {
+        try await playback(videoID: videoID, startingAt: seconds, onFailure: { _ in })
+    }
+
+    func playback(
+        videoID: YouTubeTVVideo.ID, startingAt seconds: TimeInterval,
+        onFailure: @Sendable (YouTubeTVPlaybackFailure) -> Void
+    ) async throws -> YouTubeTVPlayback {
+        try await playback(videoID: videoID, onFailure: onFailure)
+    }
+
     func invalidatePlayback(videoID: YouTubeTVVideo.ID) async {}
 }
 
