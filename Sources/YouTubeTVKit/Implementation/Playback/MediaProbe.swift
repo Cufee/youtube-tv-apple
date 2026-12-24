@@ -1,11 +1,15 @@
 import Foundation
 
 struct MediaProbeResult: Decodable, Sendable {
+    // Optional segment metadata is decoded separately. It cannot invalidate a served probe.
+    private enum CodingKeys: CodingKey { case served, status, attempts, kind, itag }
+
     let served: Bool
     let status: Int?
     let attempts: Int
     var kind: String? = nil
     var itag: String? = nil
+    var sabrVideoSegment: Range<TimeInterval>?
 }
 
 extension URL {
@@ -105,23 +109,26 @@ extension RustCore {
             "timeout_ms": retryingSABR ? sabrRetryTimeoutMs : 25_000,
         ]
         fields["n"] = n
+        var startMs: Int?
         if n != nil, let startup, playback.startupVideoID(for: startup) != nil {
             fields["sabr_startup"] = [
                 "video_url": startup.video.absoluteString,
                 "audio_url": startup.audio.absoluteString,
             ]
-        } else if n != nil, let duration = playback.durationSeconds, duration.isFinite,
-                  seconds.isFinite, seconds > 0.5, seconds < duration - 0.5,
-                  let milliseconds = Int(exactly: (seconds * 1_000).rounded(.down)) {
-            fields["sabr_start_ms"] = milliseconds
+        } else if n != nil {
+            startMs = playback.sabrStartMilliseconds(at: seconds)
+            fields["sabr_start_ms"] = startMs
         }
         let request = try JSON.parserRequest("probe", json: nil, fields: fields)
         let data = try await retryingSABR ? retryProbe(request, call: call) : call(request)
         do {
-            return try object(from: data) { code, status in
+            let response = try object(from: data) { code, status in
                 report.coreCode = code
                 report.httpStatus = status
-            }.decodeMetadata()
+            }
+            var result: MediaProbeResult = try response.decodeMetadata()
+            result.sabrVideoSegment = playback.sabrVideoSegment(in: response, requestedMs: startMs)
+            return result
         } catch where n != nil && report.coreCode == .authRequired {
             throw YouTubeTVError.notSignedIn
         }
@@ -129,6 +136,27 @@ extension RustCore {
 }
 
 extension YouTubeTVPlayback {
+    func sabrStartMilliseconds(at seconds: TimeInterval) -> Int? {
+        guard let durationSeconds, durationSeconds.isFinite,
+              seconds.isFinite, seconds > 0.5, seconds < durationSeconds - 0.5 else { return nil }
+        return Int(exactly: (seconds * 1_000).rounded(.down))
+    }
+
+    func sabrVideoSegment(in response: JSON, requestedMs: Int?) -> Range<TimeInterval>? {
+        struct Segment: Decodable {
+            let startMs: Int
+            let endMs: Int
+        }
+        guard let requestedMs, requestedMs > 0, let durationSeconds, durationSeconds.isFinite,
+              let segment: Segment = try? response["sabr_video_segment"].decodeMetadata(),
+              segment.startMs >= 0, segment.startMs <= requestedMs, requestedMs < segment.endMs else { return nil }
+        let start = TimeInterval(segment.startMs) / 1_000
+        let end = TimeInterval(segment.endMs) / 1_000
+        // The player response reports duration in whole seconds.
+        guard start < end, end <= durationSeconds + 1 else { return nil }
+        return start..<end
+    }
+
     func startupVideoID(for files: (video: URL, audio: URL)) -> String? {
         guard files.video != files.audio,
               formats.contains(where: { $0.content == .audioOnly && $0.url == files.audio }) else { return nil }

@@ -79,7 +79,7 @@ actor TVClientCore: YouTubeTVClient {
         let n: [String: String]
         let isSignedInVOD: Bool
     }
-    private typealias Resolution = (playback: YouTubeTVPlayback, recovery: PlaybackRoute?)
+    private typealias Resolution = (playback: YouTubeTVPlayback, recovery: PlaybackRoute?, signedInSABRHLS: Bool)
     private var playbackCache: [String: (result: Resolution, turn: Int, at: Date)] = [:]
     private var playbackRecovery: [String: (route: PlaybackRoute, turn: Int)] = [:]
 
@@ -571,12 +571,12 @@ actor TVClientCore: YouTubeTVClient {
         if let route = cached.result.recovery { playbackRecovery[videoID] = (route, accountTurn) }
     }
 
-    private func cachedPlayback(videoID: String) -> YouTubeTVPlayback? {
+    private func cachedPlayback(videoID: String) -> Resolution? {
         let now = clock.now()
         guard let cached = playbackCache[videoID], cached.turn == accountTurn,
               cached.at <= now, now.timeIntervalSince(cached.at) < 600,
               cached.result.playback.expiresAt.timeIntervalSince(now) > 120 else { return nil }
-        return cached.result.playback
+        return cached.result
     }
 
     private func playbackTask(videoID: String, startingAt seconds: TimeInterval = 0) -> Task<YouTubeTVPlayback, Error> {
@@ -600,25 +600,38 @@ actor TVClientCore: YouTubeTVClient {
         }
         var nextRoute = route
         if let cached = cachedPlayback(videoID: videoID) {
+            var playback = cached.playback
             // tvOS can suspend the listener while the playback is still cached.
             // Core restores its own port locally when possible. Keep this check
             // inside the shared task so concurrent callers join one recovery.
-            guard let url = cached.hlsManifest?.url, url.host == "127.0.0.1",
-                  url.path.hasPrefix("/d/") else { return cached }
-            let request = try JSON.parserRequest("delivery_status", json: nil, fields: ["url": url.absoluteString])
+            guard let url = playback.hlsManifest?.url, url.host == "127.0.0.1",
+                  url.path.hasPrefix("/d/") else { return playback }
+            var fields: [String: Any] = ["url": url.absoluteString]
+            let startMs = cached.signedInSABRHLS ? playback.sabrStartMilliseconds(at: seconds) : nil
+            if let startMs {
+                fields["video_id"] = videoID
+                fields["sabr_start_ms"] = startMs
+            }
+            let request = try JSON.parserRequest("delivery_status", json: nil, fields: fields)
             let status = try RustCore.object(from: try await playbackCall(request))
             noteListener(status)
             try Task.checkCancellation()
             guard accountTurn == turn else { throw YouTubeTVError.notSignedIn }
-            if status["valid"].bool == true { return cached }
+            if status["valid"].bool == true {
+                playback.sabrVideoSegment = playback.sabrVideoSegment(in: status, requestedMs: startMs)
+                return playback
+            }
             playbackCache[videoID] = nil
-            if cached.authorizedAccountID != nil { nextRoute = .signedInRefresh }
+            if playback.authorizedAccountID != nil { nextRoute = .signedInRefresh }
         }
-        let result = try await resolvePlayback(videoID: videoID, turn: turn, route: nextRoute, startingAt: seconds)
+        var result = try await resolvePlayback(videoID: videoID, turn: turn, route: nextRoute, startingAt: seconds)
         try Task.checkCancellation()
         guard accountTurn == turn else { throw YouTubeTVError.notSignedIn }
+        // The segment describes one request. A cached delivery may resume anywhere.
+        let playback = result.playback
+        result.playback.sabrVideoSegment = nil
         playbackCache[videoID] = (result, turn, clock.now())
-        return result.playback
+        return playback
     }
 
     func playback(videoID: String) async throws -> YouTubeTVPlayback {
@@ -636,7 +649,13 @@ actor TVClientCore: YouTubeTVClient {
         onFailure: @Sendable (YouTubeTVPlaybackFailure) -> Void
     ) async throws -> YouTubeTVPlayback {
         do {
-            return try await playbackTask(videoID: videoID, startingAt: seconds).value
+            var playback = try await playbackTask(videoID: videoID, startingAt: seconds).value
+            // A caller can join an in-flight request for another position.
+            if let segment = playback.sabrVideoSegment,
+               playback.sabrStartMilliseconds(at: seconds) == nil || !segment.contains(seconds) {
+                playback.sabrVideoSegment = nil
+            }
+            return playback
         } catch let failure as ResolutionFailure {
             if !Task.isCancelled { onFailure(failure.report) }
             throw failure.original
@@ -679,11 +698,13 @@ actor TVClientCore: YouTubeTVClient {
                 guard playback.playableAsset != nil || playback.directAssetURL?.isUsableMediaURL == true else {
                     throw YouTubeTVError.streamsUnavailable
                 }
-                return (playback, recovery)
+                return (playback, recovery, false)
             }
             report.stage = .mediaProbe
             let result: MediaProbeResult
             let startup = delivery == nil ? nil : startupSelection?(playback)
+            let startupID = startup.flatMap { playback.startupVideoID(for: $0) }
+            let signedInSABRHLS = delivery?.isSignedInVOD == true && startupID == nil
             if let delivery {
                 result = try await probeSABR(
                     playback, delivery: delivery, startup: startup, startingAt: seconds, turn: turn, report: &report
@@ -697,11 +718,11 @@ actor TVClientCore: YouTubeTVClient {
                 report.httpStatus = result.status
                 throw YouTubeTVError.streamsUnavailable
             }
+            if signedInSABRHLS { playback.sabrVideoSegment = result.sabrVideoSegment }
             // The selected files actually served both first fragments. An open failure
             // after this point can be local to the delivery. Refresh that pair once
             // before trying the slower signed-in direct files on another failure.
-            if let startup, result.kind == "sabr", let itag = result.itag,
-               playback.startupVideoID(for: startup) == itag {
+            if let startup, let startupID, result.kind == "sabr", startupID == result.itag {
                 playback.primedFiles = startup
                 if route == .standard, recovery == .signedInLegacy { recovery = .signedInRefresh }
             }
@@ -711,7 +732,7 @@ actor TVClientCore: YouTubeTVClient {
             if playback.authorizedAccountID != nil, let tracking = playback.watchTracking {
                 remember(tracking, videoID: videoID)
             }
-            return (playback, recovery)
+            return (playback, recovery, signedInSABRHLS)
         } catch {
             guard let failure = report.classifying(error) else { throw error }
             if let recovery, failure.coreCode != .authRequired,

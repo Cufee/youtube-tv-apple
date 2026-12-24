@@ -860,6 +860,9 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
     /// The separate SABR files whose first fragments Core fetched for this playback.
     /// A host may use this to distinguish a primed open from a cold quality change.
     public internal(set) var primedFiles: (video: URL, audio: URL)?
+    /// The signed-in SABR HLS video segment containing the requested start time, in seconds.
+    /// Nil when the segment is unknown. The player chooses where to seek.
+    public internal(set) var sabrVideoSegment: Range<TimeInterval>?
     /// Opaque transport of a generated HLS manifest. Keep the playback value alive while playing.
     public var playableAsset: YouTubeTVPlayableAsset?
 
@@ -909,6 +912,7 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
             && lhs.expiresAt == rhs.expiresAt
             && lhs.watchTracking == rhs.watchTracking && lhs.authorizedAccountID == rhs.authorizedAccountID
             && lhs.primedFiles?.video == rhs.primedFiles?.video && lhs.primedFiles?.audio == rhs.primedFiles?.audio
+            && lhs.sabrVideoSegment == rhs.sabrVideoSegment
     }
 
     public func hash(into hasher: inout Hasher) {
@@ -917,6 +921,7 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
         hasher.combine(formats)
         hasher.combine(expiresAt)
         hasher.combine(authorizedAccountID)
+        hasher.combine(sabrVideoSegment)
     }
 
 }
