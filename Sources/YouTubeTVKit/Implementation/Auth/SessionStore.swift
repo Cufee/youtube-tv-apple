@@ -67,15 +67,13 @@ final class InMemorySessionStore: SessionStore, @unchecked Sendable {
     }
 }
 
-/// Keeps accounts and sessions in the Keychain. Each record is a generic password in the
-/// client's service, readable after first unlock and never copied to another device.
-struct KeychainSessionStore: SessionStore {
-    private let records: KeychainRecords
+struct SavedSessionStore: SessionStore {
+    let records: any SessionRecords
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
-    init(service: String) {
-        records = KeychainRecords(service: service)
+    init(records: any SessionRecords) {
+        self.records = records
     }
 
     func loadAccounts() -> [YouTubeTVAccount] {
@@ -124,7 +122,37 @@ struct KeychainSessionStore: SessionStore {
     }
 }
 
-struct KeychainRecords: Sendable {
+protocol SessionRecords: Sendable {
+    func set(_ data: Data, account: String) -> Bool
+    func read(account: String) -> Data?
+    func delete(account: String)
+}
+
+/// One file per record, readable only by the user.
+struct FileRecords: SessionRecords {
+    let directory: URL
+
+    private func file(_ account: String) -> URL {
+        directory.appendingPathComponent(account.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? account)
+    }
+
+    func set(_ data: Data, account: String) -> Bool {
+        let manager = FileManager.default
+        try? manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let new = file(account).appendingPathExtension("new")
+        try? manager.removeItem(at: new)
+        return manager.createFile(atPath: new.path, contents: data, attributes: [.posixPermissions: 0o600])
+            && rename(new.path, file(account).path) == 0
+    }
+
+    func read(account: String) -> Data? { try? Data(contentsOf: file(account)) }
+
+    func delete(account: String) { try? FileManager.default.removeItem(at: file(account)) }
+}
+
+/// Each record is a generic password in the client's service, readable after first unlock and never
+/// copied to another device.
+struct KeychainRecords: SessionRecords {
     let service: String
 
     func set(_ data: Data, account: String) -> Bool {

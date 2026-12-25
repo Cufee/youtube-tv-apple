@@ -35,6 +35,11 @@ public struct YouTubeTVConfiguration: Sendable {
     public var urlSession: URLSession
     /// Keychain service that holds sign-in sessions, one per account.
     public var keychainServiceName: String
+    /// Folder that holds sign-in sessions in place of the Keychain, readable only by the user.
+    ///
+    /// For Mac apps signed without a developer team. The Keychain ties their items to one build and
+    /// shows a permission dialog after every update.
+    public var sessionDirectory: URL?
     /// Host that issues and refreshes sign-in tokens.
     public var authBaseURL: URL
     /// Trusted API endpoint ending in /youtubei/v1. Its site root also serves the player,
@@ -54,6 +59,7 @@ public struct YouTubeTVConfiguration: Sendable {
     public init(
         urlSession: URLSession = .shared,
         keychainServiceName: String = "YouTubeTVKit.sessions",
+        sessionDirectory: URL? = nil,
         authBaseURL: URL = URL(string: "https://www.youtube.com")!,
         apiBaseURL: URL = URL(string: "https://www.youtube.com/youtubei/v1")!,
         playbackAccountPolicy: PlaybackAccountPolicy = .accountFirst,
@@ -63,6 +69,7 @@ public struct YouTubeTVConfiguration: Sendable {
     ) {
         self.urlSession = urlSession
         self.keychainServiceName = keychainServiceName
+        self.sessionDirectory = sessionDirectory
         self.authBaseURL = authBaseURL
         self.apiBaseURL = apiBaseURL
         self.playbackAccountPolicy = playbackAccountPolicy

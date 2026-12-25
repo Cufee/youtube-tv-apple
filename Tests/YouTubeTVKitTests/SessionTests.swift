@@ -202,4 +202,26 @@ final class SessionTests: XCTestCase {
         XCTAssertNil(details.rating)
         XCTAssertNil(details.isSubscribed)
     }
+
+    func testSessionsInFilesSurviveAReopenAndArePrivate() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = StoredSession(accessToken: "a", refreshToken: "r", expiresAt: Date(timeIntervalSince1970: 100))
+        let store = SavedSessionStore(records: FileRecords(directory: directory))
+        XCTAssertTrue(store.saveSession(session, accountID: "../one/two"))
+        XCTAssertTrue(store.saveSession(session, accountID: "three"))
+        XCTAssertTrue(store.saveActiveAccountID("three"))
+        store.deleteSession(accountID: "three")
+
+        let reopened = SavedSessionStore(records: FileRecords(directory: directory))
+        XCTAssertEqual(reopened.loadSession(accountID: "../one/two"), session)
+        XCTAssertNil(reopened.loadSession(accountID: "three"))
+        XCTAssertEqual(reopened.loadActiveAccountID(), "three")
+        let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertEqual(files.count, 2)
+        for file in files {
+            let attributes = try FileManager.default.attributesOfItem(atPath: directory.appendingPathComponent(file).path)
+            XCTAssertEqual(attributes[.posixPermissions] as? Int, 0o600)
+        }
+    }
 }

@@ -4,7 +4,8 @@ Apple adapter for the portable [youtube-tv-core](https://github.com/Cufee/youtub
 
 The package provides:
 
-- TV device sign-in and account sessions in the Keychain.
+- TV device sign-in and account sessions in the Keychain, or in private files (`sessionDirectory`)
+  for Mac apps signed without a developer team.
 - Core player resolution with an optional account credential and no separate anonymous workflow.
 - Core control calls for catalog, account actions, and watch reports.
 - JavaScriptCore execution only for player-script challenges.

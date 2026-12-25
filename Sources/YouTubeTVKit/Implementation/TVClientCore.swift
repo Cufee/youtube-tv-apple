@@ -128,7 +128,8 @@ actor TVClientCore: YouTubeTVClient {
         environment.prepareNSig = NSigSolver.prepare
         return TVClientCore(
             configuration: configuration,
-            store: KeychainSessionStore(service: configuration.keychainServiceName),
+            store: SavedSessionStore(records: configuration.sessionDirectory.map(FileRecords.init)
+                ?? KeychainRecords(service: configuration.keychainServiceName)),
             environment: environment
         )
     }
