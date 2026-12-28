@@ -1543,7 +1543,8 @@ private extension YouTubeTVPlayback {
             requestHeaders: requestHeaders,
             expiresAt: expiresAt,
             watchTracking: watchTracking,
-            authorizedAccountID: authorizedAccountID
+            authorizedAccountID: authorizedAccountID,
+            loudness: loudness
         )
         playback.metadata = metadata
         return playback

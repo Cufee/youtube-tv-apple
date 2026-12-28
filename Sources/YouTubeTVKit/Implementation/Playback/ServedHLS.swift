@@ -65,7 +65,8 @@ final class ServedHLS {
         manifest = YouTubeTVHLSManifest(
             url: server.baseURL.appendingPathComponent("master.m3u8"),
             maxHeight: playlist.maxHeight,
-            maxFPS: playlist.maxFPS
+            maxFPS: playlist.maxFPS,
+            audio: playlist.audio
         )
     }
 }

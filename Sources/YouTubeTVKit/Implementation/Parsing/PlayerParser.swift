@@ -184,23 +184,27 @@ enum PlayerParser {
                 expiresAt = min(expiresAt, Date(timeIntervalSince1970: expiry))
             }
             return YouTubeTVHLSManifest(
-                url: $0, maxHeight: response["delivery_max_height"].int, maxFPS: response["delivery_max_fps"].double
+                url: $0, maxHeight: response["delivery_max_height"].int, maxFPS: response["delivery_max_fps"].double,
+                audio: response["delivery_audio"].array.compactMap { audio in
+                    audio["name"].string.map { .init(name: $0, languageCode: audio["language"].string, loudness: audio["loudness_lkfs"].double) }
+                }
             )
         }
+        let audioConfig = response["playerConfig"]["audioConfig"]
         var formats: [YouTubeTVStreamFormat]
         if sabrDelivery {
             // A SABR answer may also advertise gated file URLs. Only the
             // separate VP9 and AAC files from the same Core delivery are usable.
             let folder = hlsManifest?.url.deletingLastPathComponent().appendingPathComponent("files")
-            formats = Self.formats(in: response["delivery_formats"], content: nil,
+            formats = Self.formats(in: response["delivery_formats"], content: nil, audioConfig: audioConfig,
                                    solvedSignatures: nil, transformURL: { $0 }).filter { format in
                 guard let folder, folder.host == "127.0.0.1", folder.scheme == "http",
                       let id = Int(format.url.lastPathComponent), id >= 0 else { return false }
                 return format.url == folder.appendingPathComponent(String(id))
             }
         } else {
-            formats = Self.formats(in: streaming["formats"], content: .progressive, solvedSignatures: solvedSignatures, transformURL: transformURL)
-                + Self.formats(in: streaming["adaptiveFormats"], content: nil, solvedSignatures: solvedSignatures, transformURL: transformURL)
+            formats = Self.formats(in: streaming["formats"], content: .progressive, audioConfig: audioConfig, solvedSignatures: solvedSignatures, transformURL: transformURL)
+                + Self.formats(in: streaming["adaptiveFormats"], content: nil, audioConfig: audioConfig, solvedSignatures: solvedSignatures, transformURL: transformURL)
         }
         guard hlsManifest != nil || !formats.isEmpty else {
             throw YouTubeTVError.streamsUnavailable
@@ -240,7 +244,8 @@ enum PlayerParser {
             expiresAt: expiresAt,
             watchTracking: watchTracking,
             // YouTube names the account's watch only in an answer it gave the account.
-            authorizedAccountID: watchTracking == nil ? nil : authorizedAccountID
+            authorizedAccountID: watchTracking == nil ? nil : authorizedAccountID,
+            loudness: audioConfig["trackAbsoluteLoudnessLkfs"].double ?? audioConfig["loudnessDb"].double.map { $0 - 14 }
         )
         playback.metadata = metadata
         return playback
@@ -288,6 +293,7 @@ enum PlayerParser {
     private static func formats(
         in list: JSON,
         content forcedContent: YouTubeTVStreamFormat.Content?,
+        audioConfig: JSON,
         solvedSignatures: [String: String]?,
         transformURL: (URL) -> URL
     ) -> [YouTubeTVStreamFormat] {
@@ -318,9 +324,26 @@ enum PlayerParser {
                 initRange: Self.byteRange(format["initRange"]),
                 indexRange: Self.byteRange(format["indexRange"]),
                 contentLength: format["contentLength"].int,
-                codecs: Self.codecs(in: mimeType)
+                codecs: Self.codecs(in: mimeType),
+                loudness: content == .videoOnly ? nil : Self.loudness(of: format, audioConfig: audioConfig),
+                isAlteredMix: format["isDrc"].bool == true || Self.isVoiceBoost(format)
             )
         }
+    }
+
+    /// The format's own measurement, then the whole video's. `loudnessDb` is relative to YouTube's -14 LUFS.
+    private static func loudness(of format: JSON, audioConfig: JSON) -> Double? {
+        format["trackAbsoluteLoudnessLkfs"].double ?? audioConfig["trackAbsoluteLoudnessLkfs"].double
+            ?? (format["loudnessDb"].double ?? audioConfig["loudnessDb"].double).map { $0 - 14 }
+    }
+
+    /// YouTube offers an account a Voice Boost copy of a track without an `isDrc` flag. `xtags` is base64
+    /// protobuf: repeated key and value pairs, here `vb` = `1`.
+    private static func isVoiceBoost(_ format: JSON) -> Bool {
+        guard let tags = format["xtags"].string else { return false }
+        let encoded = tags.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        let padded = encoded + String(repeating: "=", count: (4 - encoded.count % 4) % 4)
+        return Data(base64Encoded: padded)?.range(of: Data("\u{0A}\u{02}vb\u{12}\u{01}1".utf8)) != nil
     }
 
     /// YouTube serves captions in its own XML format unless asked for WebVTT.

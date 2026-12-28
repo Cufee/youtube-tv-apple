@@ -16,7 +16,7 @@ final class ServedHLSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @u
     init(playback: YouTubeTVPlayback, transport: any HTTPTransport, diagnostic: (@Sendable (String) -> Void)? = nil) throws {
         let playlist = try HLSPlaylistGenerator.master(for: playback)
         master = playlist.media["master.m3u8"] ?? ""
-        manifest = YouTubeTVHLSManifest(url: URL(string: "yttv-hls://local/master.m3u8")!, maxHeight: playlist.maxHeight, maxFPS: playlist.maxFPS)
+        manifest = YouTubeTVHLSManifest(url: URL(string: "yttv-hls://local/master.m3u8")!, maxHeight: playlist.maxHeight, maxFPS: playlist.maxFPS, audio: playlist.audio)
         let fourK = playback.formats.filter { ($0.height ?? 0) >= 2160 }
         diagnostic?("AV1 hardware decode: \(VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1))")
         diagnostic?("4K formats: \(fourK.count) HLS playlists: \(playlist.media.count)")

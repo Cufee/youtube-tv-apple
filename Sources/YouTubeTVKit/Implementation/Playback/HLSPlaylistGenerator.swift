@@ -8,6 +8,7 @@ enum HLSPlaylistGenerator {
         let url: URL
         let maxHeight: Int
         let maxFPS: Double
+        let audio: [YouTubeTVHLSManifest.AudioRendition]
         /// Relative media playlist names and their contents, for the host's HLS resource loader.
         let media: [String: String]
         /// The exact stream each media playlist and its segment route resolves to.
@@ -59,8 +60,8 @@ enum HLSPlaylistGenerator {
         let defaultAudioIndex = audioFormats.indices.min { lhs, rhs in
             let left = audioFormats[lhs]
             let right = audioFormats[rhs]
-            return (languageRank(left), left.audioTrack?.isOriginal == true ? 0 : 1, -(left.bitrate ?? 0))
-                < (languageRank(right), right.audioTrack?.isOriginal == true ? 0 : 1, -(right.bitrate ?? 0))
+            return (languageRank(left), left.audioTrack?.isOriginal == true ? 0 : 1, left.isAlteredMix ? 1 : 0, -(left.bitrate ?? 0))
+                < (languageRank(right), right.audioTrack?.isOriginal == true ? 0 : 1, right.isAlteredMix ? 1 : 0, -(right.bitrate ?? 0))
         } ?? 0
         let defaultAudio = audioFormats[defaultAudioIndex]
 
@@ -74,6 +75,7 @@ enum HLSPlaylistGenerator {
         let titleCounts = Dictionary(baseTitles.map { ($0, 1) }, uniquingKeysWith: +)
         var reservedTitles = Set(baseTitles)
         var titleOccurrences: [String: Int] = [:]
+        var renditions: [YouTubeTVHLSManifest.AudioRendition] = []
         for (index, audio) in audioFormats.enumerated() {
             // Itags identify encodings, not language tracks. The position distinguishes repeated
             // languages as well as different languages that share an itag.
@@ -94,12 +96,14 @@ enum HLSPlaylistGenerator {
                 titleOccurrences[baseTitle] = occurrence
             }
             reservedTitles.insert(title)
+            renditions.append(.init(name: title, languageCode: audio.audioTrack?.languageCode, loudness: audio.loudness))
             // RFC 8216 requires unique rendition names within a group. Duplicate renditions do
             // not compete for automatic selection.
             let isDefault = index == defaultAudioIndex ? "YES" : "NO"
             let autoSelect = titleCounts[baseTitle] == 1 || index == defaultAudioIndex ? "YES" : "NO"
             master += "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"\(title)\",LANGUAGE=\"\(language)\",DEFAULT=\(isDefault),AUTOSELECT=\(autoSelect),URI=\"\(name)\"\n"
         }
+        renditions.insert(renditions.remove(at: defaultAudioIndex), at: 0)
         for video in videoFormats {
             let name = "video-\(video.id).m3u8"
             media[name] = try mediaPlaylistText(for: video, duration: duration)
@@ -111,7 +115,7 @@ enum HLSPlaylistGenerator {
             master += "CODECS=\"\(codecs)\",AUDIO=\"audio\"\n\(name)"
         }
         let best = videoFormats.last
-        return Playlist(url: URL(string: "yttv-hls://local/master.m3u8")!, maxHeight: best?.height ?? 0, maxFPS: best?.fps ?? 0,
+        return Playlist(url: URL(string: "yttv-hls://local/master.m3u8")!, maxHeight: best?.height ?? 0, maxFPS: best?.fps ?? 0, audio: renditions,
                         media: media.merging(["master.m3u8": master]) { _, new in new }, formats: formats)
     }
 

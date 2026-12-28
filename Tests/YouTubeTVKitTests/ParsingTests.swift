@@ -440,6 +440,46 @@ final class ParsingTests: XCTestCase {
         }
     }
 
+    func testReadsTheLoudnessYouTubeMeasured() throws {
+        let address = "http://127.0.0.1:1234/d/example/master.m3u8"
+        func audio(_ fields: [String: Any]) -> [String: Any] {
+            ["itag": 140, "url": "https://stream.example.invalid/audio", "mimeType": "audio/mp4"].merging(fields) { $1 }
+        }
+        func playback(_ formats: [[String: Any]], audioConfig: [String: Any]) throws -> YouTubeTVPlayback {
+            try PlayerParser.playback(from: JSON(data: jsonData([
+                "playabilityStatus": ["status": "OK"],
+                "playerConfig": ["audioConfig": audioConfig],
+                "streamingData": ["hlsManifestUrl": address, "adaptiveFormats": formats] as [String: Any],
+                "delivery_manifest_url": address,
+                "delivery_audio": [["name": "German", "language": "de", "loudness_lkfs": -19.5], ["name": "English"]],
+            ])), now: Date())
+        }
+        let measured = try playback(
+            [audio(["trackAbsoluteLoudnessLkfs": -13.0, "loudnessDb": 1.0]), audio(["loudnessDb": 1.0]),
+             audio(["mimeType": "video/mp4"])],
+            audioConfig: ["trackAbsoluteLoudnessLkfs": -20.0, "loudnessDb": -5.0]
+        )
+        XCTAssertEqual(measured.formats.map(\.loudness), [-13, -20, nil])
+        XCTAssertEqual(measured.loudness, -20)
+        XCTAssertEqual(measured.hlsManifest?.audio, [.init(name: "German", languageCode: "de", loudness: -19.5), .init(name: "English")])
+        // The signed-in TV client gives the whole video's value only relative to -14.
+        let relative = try playback([audio(["loudnessDb": 1.0]), audio([:])], audioConfig: ["loudnessDb": -5.0])
+        XCTAssertEqual(relative.formats.map(\.loudness), [-13, -19])
+        XCTAssertEqual(relative.loudness, -19)
+        let unknown = try playback([audio([:])], audioConfig: [:])
+        XCTAssertEqual(unknown.formats.map(\.loudness), [nil])
+        XCTAssertNil(unknown.loudness)
+    }
+
+    func testMarksCompressedAndVoiceBoostedCopies() throws {
+        let formats = [["isDrc": true, "xtags": "CggKA2RyYxIBMQ"], ["xtags": "CgcKAnZiEgEx"], ["xtags": "CgsKBGxhbmcSA2RlLQ"], [:]]
+            .map { ["itag": 140, "url": "https://stream.example.invalid/audio", "mimeType": "audio/mp4"].merging($0) { $1 } }
+        let playback = try PlayerParser.playback(from: JSON(data: jsonData([
+            "playabilityStatus": ["status": "OK"], "streamingData": ["adaptiveFormats": formats],
+        ])), now: Date())
+        XCTAssertEqual(playback.formats.map(\.isAlteredMix), [true, true, false, false])
+    }
+
     func testSABRExposesOnlySeparateFilesFromThisDelivery() throws {
         let root = "http://127.0.0.1:4321/d/sample"
         let answer = JSON(data: jsonData([

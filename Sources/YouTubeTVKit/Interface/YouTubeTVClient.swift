@@ -806,11 +806,28 @@ public struct YouTubeTVHLSManifest: Hashable, Sendable {
     public let maxHeight: Int?
     /// The highest frame rate known for this manifest, when available.
     public let maxFPS: Double?
+    /// The manifest's audio, the default first. Empty when unknown, as for a live stream.
+    public let audio: [AudioRendition]
 
-    public init(url: URL, maxHeight: Int? = nil, maxFPS: Double? = nil) {
+    public struct AudioRendition: Hashable, Sendable {
+        /// Unique in the manifest, and the name a player shows.
+        public let name: String
+        public let languageCode: String?
+        /// Integrated loudness in LUFS, as YouTube measured it.
+        public let loudness: Double?
+
+        public init(name: String, languageCode: String? = nil, loudness: Double? = nil) {
+            self.name = name
+            self.languageCode = languageCode
+            self.loudness = loudness
+        }
+    }
+
+    public init(url: URL, maxHeight: Int? = nil, maxFPS: Double? = nil, audio: [AudioRendition] = []) {
         self.url = url
         self.maxHeight = maxHeight
         self.maxFPS = maxFPS
+        self.audio = audio
     }
 }
 
@@ -864,6 +881,9 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
     /// The account whose sign-in asked YouTube for these streams. Nil when YouTube served them
     /// to a viewer without an account.
     public let authorizedAccountID: String?
+    /// The integrated loudness of the video's own audio in LUFS, as YouTube measured it. Prefer the value
+    /// of the format or HLS rendition that plays.
+    public let loudness: Double?
     /// The separate SABR files whose first fragments Core fetched for this playback.
     /// A host may use this to distinguish a primed open from a cold quality change.
     public internal(set) var primedFiles: (video: URL, audio: URL)?
@@ -892,7 +912,8 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
         requestHeaders: [String: String] = [:],
         expiresAt: Date,
         watchTracking: YouTubeTVWatchTracking? = nil,
-        authorizedAccountID: String? = nil
+        authorizedAccountID: String? = nil,
+        loudness: Double? = nil
     ) {
         self.videoID = videoID
         self.title = title
@@ -910,6 +931,7 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
         self.expiresAt = expiresAt
         self.watchTracking = watchTracking
         self.authorizedAccountID = authorizedAccountID
+        self.loudness = loudness
     }
     public static func == (lhs: YouTubeTVPlayback, rhs: YouTubeTVPlayback) -> Bool {
         lhs.videoID == rhs.videoID && lhs.title == rhs.title && lhs.channelID == rhs.channelID
@@ -921,6 +943,7 @@ public struct YouTubeTVPlayback: Hashable, Sendable {
             && lhs.storyboardSpec == rhs.storyboardSpec && lhs.requestHeaders == rhs.requestHeaders
             && lhs.expiresAt == rhs.expiresAt
             && lhs.watchTracking == rhs.watchTracking && lhs.authorizedAccountID == rhs.authorizedAccountID
+            && lhs.loudness == rhs.loudness
             && lhs.primedFiles?.video == rhs.primedFiles?.video && lhs.primedFiles?.audio == rhs.primedFiles?.audio
             && lhs.sabrVideoSegment == rhs.sabrVideoSegment
             && lhs.sabrFileSegment == rhs.sabrFileSegment
@@ -992,6 +1015,10 @@ public struct YouTubeTVStreamFormat: Identifiable, Hashable, Sendable {
     public let contentLength: Int?
     /// The codecs of the stream, from its MIME type.
     public let codecs: String?
+    /// The integrated loudness of its audio in LUFS, as YouTube measured it.
+    public let loudness: Double?
+    /// A copy of a track with its dynamic range compressed (DRC) or its voices boosted.
+    public let isAlteredMix: Bool
 
     public init(
         id: String,
@@ -1008,7 +1035,9 @@ public struct YouTubeTVStreamFormat: Identifiable, Hashable, Sendable {
         initRange: String? = nil,
         indexRange: String? = nil,
         contentLength: Int? = nil,
-        codecs: String? = nil
+        codecs: String? = nil,
+        loudness: Double? = nil,
+        isAlteredMix: Bool = false
     ) {
         self.id = id
         self.url = url
@@ -1025,6 +1054,8 @@ public struct YouTubeTVStreamFormat: Identifiable, Hashable, Sendable {
         self.indexRange = indexRange
         self.contentLength = contentLength
         self.codecs = codecs
+        self.loudness = loudness
+        self.isAlteredMix = isAlteredMix
     }
 }
 

@@ -85,6 +85,30 @@ extension ServedHLSTests {
         }
     }
 
+    func testTheMastersDefaultAudioIsThePlainTrackAndComesFirst() throws {
+        let video = YouTubeTVStreamFormat(
+            id: "137", url: URL(string: "https://stream.example.invalid/1080.mp4")!,
+            content: .videoOnly, mimeType: "video/mp4; codecs=\"avc1.640028\"",
+            width: 1920, height: 1080, initRange: "0-700", indexRange: "701-1200", contentLength: 50_000_000,
+            codecs: "avc1.640028"
+        )
+        // Voice Boost has the highest bitrate, and the parser puts the lowest first.
+        let tracks = [(64, -16.57, true), (131, -19.8, false), (132, -14.2, true)].map { bitrate, loudness, altered in
+            YouTubeTVStreamFormat(
+                id: "140", url: URL(string: "https://stream.example.invalid/audio-\(bitrate).mp4")!,
+                content: .audioOnly, mimeType: "audio/mp4; codecs=\"mp4a.40.2\"", bitrate: bitrate,
+                initRange: "0-600", indexRange: "601-900", contentLength: 10_000_000,
+                codecs: "mp4a.40.2", loudness: loudness, isAlteredMix: altered
+            )
+        }
+        let playlist = try HLSPlaylistGenerator.master(
+            for: .init(videoID: "v1", durationSeconds: 600, formats: [video] + tracks, expiresAt: Date())
+        )
+        XCTAssertEqual(playlist.audio.map(\.loudness), [-19.8, -16.57, -14.2])
+        let name = try XCTUnwrap(playlist.audio.first?.name)
+        XCTAssertTrue(playlist.media["master.m3u8"]?.contains("NAME=\"\(name)\",LANGUAGE=\"und\",DEFAULT=YES") == true)
+    }
+
     func testDuplicateNameSuffixesAvoidExistingDisplayNames() throws {
         let video = YouTubeTVStreamFormat(
             id: "137", url: URL(string: "https://stream.example.invalid/1080.mp4")!,
