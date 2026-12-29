@@ -27,10 +27,15 @@ enum ItemParser {
             if key == "tileRenderer", let homeViewer {
                 video.recommendationFeedback = RecommendationFeedback(tile: node, viewer: homeViewer)
             }
-            if let signals = try? RustCore.cardSignals(renderer: key, node: node, videoID: video.id) {
-                video.contentKind = signals.contentKind
-                video.access = signals.access
-                video.isPlayable = signals.isPlayable
+            if let card = try? RustCore.card(renderer: key, node: node, videoID: video.id) {
+                video.contentKind = card.contentKind
+                video.access = card.access
+                video.isPlayable = card.isPlayable
+                video.channelID = card.channelID
+                video.channelTitle = card.channelTitle
+                video.viewCountLabel = card.viewCountLabel
+                video.publishedLabel = card.publishedLabel
+                video.badgeLabels = card.badgeLabels
             }
             return .video(video)
         }
@@ -89,7 +94,6 @@ enum ItemParser {
         let onSelect = tile["onSelectCommand"]
         let browseID = onSelect["browseEndpoint"]["browseId"].string
         let reelVideoID = onSelect["reelWatchEndpoint"]["videoId"].string
-        let info = tileInfo(tile["metadata"]["tileMetadataRenderer"]["lines"])
 
         if type.contains("CHANNEL"), let channelID = browseID ?? contentID {
             return .channel(YouTubeTVChannel(id: channelID, title: title ?? "", avatarURL: thumbnail))
@@ -98,7 +102,11 @@ enum ItemParser {
             return .playlist(YouTubeTVPlaylist(
                 id: playlistID,
                 title: title ?? "",
-                videoCount: info.labels.compactMap(ValueParser.count).first,
+                // The channel comes first.
+                videoCount: tile["metadata"]["tileMetadataRenderer"]["lines"].array
+                    .flatMap { $0["lineRenderer"]["items"].array }
+                    .compactMap { $0["lineItemRenderer"]["text"].text }
+                    .dropFirst().compactMap(ValueParser.count).first,
                 thumbnailURL: thumbnail
             ))
         }
@@ -113,68 +121,16 @@ enum ItemParser {
         return .video(YouTubeTVVideo(
             id: videoID,
             title: title ?? "",
-            channelID: info.channelID,
-            channelTitle: info.channelTitle,
             thumbnailURL: thumbnail,
             durationSeconds: style == "DEFAULT" ? ValueParser.durationSeconds(status["text"].text) : nil,
-            viewCountLabel: info.viewCountLabel,
-            publishedLabel: info.publishedLabel,
             isLive: style == "LIVE",
             isShort: type.contains("SHORTS") || reelVideoID != nil,
             isUpcoming: style == "UPCOMING",
             watchPercent: tile["header"]["tileHeaderRenderer"]["thumbnailOverlays"].array
                 .compactMap { $0["thumbnailOverlayResumePlaybackRenderer"]["percentDurationWatched"].int }
                 .first,
-            resumePositionSeconds: onSelect["watchEndpoint"]["startTimeSeconds"].double,
-            badgeLabels: info.badgeLabels
+            resumePositionSeconds: onSelect["watchEndpoint"]["startTimeSeconds"].double
         ))
-    }
-
-    /// Tiles name the channel on the first line. The remaining lines hold labels such as the
-    /// view count and the publish date, which icons and dots separate and may split into pieces.
-    private static func tileInfo(_ lines: JSON) -> LabelInfo {
-        var info = LabelInfo()
-        for (index, line) in lines.array.enumerated() {
-            var label = ""
-            func closeLabel() {
-                let text = label.trimmingCharacters(in: .whitespacesAndNewlines)
-                label = ""
-                guard !text.isEmpty else { return }
-                if index == 0, info.channelTitle == nil {
-                    info.channelTitle = text
-                } else {
-                    info.labels.append(text)
-                }
-            }
-            for item in line["lineRenderer"]["items"].array {
-                let renderer = item["lineItemRenderer"]
-                if let badge = renderer["badge"]["metadataBadgeRenderer"]["label"].string {
-                    info.badgeLabels.append(badge)
-                }
-                let runs = renderer["text"]["runs"].array
-                if let channel = runs.first(where: { !$0["navigationEndpoint"]["browseEndpoint"]["browseId"].isNull }) {
-                    closeLabel()
-                    info.channelID = channel["navigationEndpoint"]["browseEndpoint"]["browseId"].string
-                    info.channelTitle = channel["text"].string
-                    continue
-                }
-                let text = runs.isEmpty ? renderer["text"]["simpleText"].string : runs.compactMap { $0["text"].string }.joined()
-                guard let text else {
-                    // An icon or badge ends the label before it.
-                    closeLabel()
-                    continue
-                }
-                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if trimmed.isEmpty || trimmed == "•" {
-                    closeLabel()
-                } else {
-                    label += text
-                }
-            }
-            closeLabel()
-        }
-        (info.viewCountLabel, info.publishedLabel) = assignLabels(info.labels)
-        return info
     }
 
     private static func lockup(_ lockup: JSON) -> YouTubeTVItem? {
@@ -218,24 +174,16 @@ enum ItemParser {
         let isLive = badges.contains { $0["badgeStyle"].string == "THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE" }
         // Lockups mark Shorts with an icon-only badge, so the duration is the first badge that reads as one.
         let duration = badges.compactMap { ValueParser.durationSeconds($0["text"].string) }.first
-        let info = lockupInfo(metadata["metadata"]["contentMetadataViewModel"]["metadataRows"].array)
         return .video(YouTubeTVVideo(
             id: videoID,
             title: title ?? "",
-            channelID: info.channelID,
-            channelTitle: info.channelTitle,
             thumbnailURL: thumbnail,
             durationSeconds: isLive ? nil : duration,
-            viewCountLabel: info.viewCountLabel,
-            publishedLabel: info.publishedLabel,
             isLive: isLive,
             isShort: type.contains("SHORT") || type.contains("REEL") || reelVideoID != nil,
             isUpcoming: badges.contains { $0["badgeStyle"].string == "THUMBNAIL_OVERLAY_BADGE_STYLE_UPCOMING" },
             watchPercent: Self.watchPercent(in: lockup),
-            resumePositionSeconds: tap["watchEndpoint"]["startTimeSeconds"].double,
-            badgeLabels: badges
-                .compactMap { $0["text"].string }
-                .filter { ValueParser.durationSeconds($0) == nil }
+            resumePositionSeconds: tap["watchEndpoint"]["startTimeSeconds"].double
         ))
     }
 
@@ -249,57 +197,6 @@ enum ItemParser {
         return nil
     }
 
-    /// A lockup lists its channel, a view count and a publish date as metadata parts. The channel
-    /// comes first. The view count may be a bare number marked by an icon, in which case YouTube
-    /// describes it in the part's accessibility label.
-    private static func lockupInfo(_ rows: [JSON]) -> LabelInfo {
-        var info = LabelInfo()
-        for part in rows.flatMap({ $0["metadataParts"].array }) {
-            guard let text = part["text"]["content"].string, !text.isEmpty else { continue }
-            let described = (part["accessibilityLabel"].string ?? "").lowercased()
-            if isViewCount(text) || described.contains("view") || described.contains("watching") {
-                if info.viewCountLabel == nil {
-                    info.viewCountLabel = text
-                }
-            } else if info.channelTitle == nil {
-                info.channelTitle = text
-                info.channelID = part.descendants(ofKey: "browseEndpoint").first?["browseId"].string
-            } else {
-                info.labels.append(text)
-            }
-        }
-        if info.publishedLabel == nil {
-            info.publishedLabel = info.labels.first
-        }
-        return info
-    }
-
-    private struct LabelInfo {
-        var labels: [String] = []
-        var badgeLabels: [String] = []
-        var channelID: String?
-        var channelTitle: String?
-        var viewCountLabel: String?
-        var publishedLabel: String?
-    }
-
-    private static func isViewCount(_ label: String) -> Bool {
-        let lowered = label.lowercased()
-        return lowered.contains("view") || lowered.contains("watching")
-    }
-
-    /// Sorts labels into a view count and a publish date.
-    private static func assignLabels(_ labels: [String]) -> (viewCountLabel: String?, publishedLabel: String?) {
-        let meaningful = labels.filter { !$0.isEmpty && $0 != "•" }
-        if let views = meaningful.first(where: isViewCount) {
-            return (views, meaningful.first { $0 != views })
-        }
-        guard meaningful.count >= 2 else {
-            return (nil, meaningful.first)
-        }
-        return (meaningful[0], meaningful[1])
-    }
-
     private static func stripPlaylistPrefix(_ browseID: String) -> String {
         browseID.hasPrefix("VL") ? String(browseID.dropFirst(2)) : browseID
     }
@@ -308,12 +205,6 @@ enum ItemParser {
 
     private static func video(_ node: JSON) -> YouTubeTVItem? {
         guard let videoID = node["videoId"].string else { return nil }
-        let byline = ["shortBylineText", "longBylineText", "ownerText"]
-            .map { node[$0] }
-            .first { !$0.isNull } ?? JSON(nil)
-        let channelID = byline["runs"].array
-            .compactMap { $0["navigationEndpoint"]["browseEndpoint"]["browseId"].string }
-            .last
         let status = node["thumbnailOverlays"].array
             .map { $0["thumbnailOverlayTimeStatusRenderer"] }
             .first { !$0.isNull } ?? JSON(nil)
@@ -323,12 +214,8 @@ enum ItemParser {
         return .video(YouTubeTVVideo(
             id: videoID,
             title: node["title"].text ?? "",
-            channelID: channelID,
-            channelTitle: byline.text,
             thumbnailURL: ValueParser.thumbnailURL(inContainer: node["thumbnail"]),
             durationSeconds: style == "UPCOMING" ? nil : ValueParser.durationSeconds(status["text"].text ?? node["lengthText"].text),
-            viewCountLabel: node["shortViewCountText"].text ?? node["viewCountText"].text,
-            publishedLabel: node["publishedTimeText"].text,
             isLive: isLive,
             isShort: style == "SHORTS"
         ))
@@ -336,12 +223,9 @@ enum ItemParser {
 
     private static func playlistVideo(_ node: JSON) -> YouTubeTVItem? {
         guard let videoID = node["videoId"].string, node["isPlayable"].bool != false else { return nil }
-        let byline = node["shortBylineText"].isNull ? node["longBylineText"] : node["shortBylineText"]
         return .video(YouTubeTVVideo(
             id: videoID,
             title: node["title"].text ?? "",
-            channelID: byline["runs"].array.compactMap { $0["navigationEndpoint"]["browseEndpoint"]["browseId"].string }.last,
-            channelTitle: byline.text,
             thumbnailURL: ValueParser.thumbnailURL(inContainer: node["thumbnail"]),
             durationSeconds: ValueParser.durationSeconds(node["lengthText"].text ?? node["lengthSeconds"].string)
         ))

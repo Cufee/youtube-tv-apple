@@ -36,14 +36,8 @@ enum RustCore {
         return Data(String(cString: answer).utf8)
     }
 
-    /// Parse just this renderer locally. Two occurrences of a video can carry different signals.
-    struct CardSignals: Decodable {
-        let contentKind: YouTubeTVContentKind
-        let access: YouTubeTVCardAccess?
-        let isPlayable: Bool?
-    }
-
-    static func cardSignals(renderer: String, node: JSON, videoID: String) throws -> CardSignals? {
+    /// Parses just this renderer locally. Two occurrences of a video can carry different signals.
+    static func card(renderer: String, node: JSON, videoID: String) throws -> YouTubeTVCard? {
         let body = try JSON.parserRequest("parse_cards", json: JSON([renderer: node.rawValue]))
         let card = try object(from: invoke(body, surface: .control))[0]
         guard card["id"].string == videoID else { return nil }

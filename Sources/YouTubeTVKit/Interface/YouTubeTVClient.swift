@@ -427,15 +427,16 @@ public protocol YouTubeTVSignIn: Sendable {
 public struct YouTubeTVVideo: Identifiable, Hashable, Sendable {
     public let id: String
     public let title: String
-    public let channelID: String?
-    public let channelTitle: String?
+    public internal(set) var channelID: String?
+    /// All the names of a video that several channels share, as in "A, B and C". The ID is the uploader's.
+    public internal(set) var channelTitle: String?
     public let thumbnailURL: URL?
     /// Nil for live and upcoming streams.
     public let durationSeconds: Double?
     /// As YouTube shows it, for example `"1.2M views"`, `"7.6K watching"` or a bare count like `"1.3M"`.
-    public let viewCountLabel: String?
+    public internal(set) var viewCountLabel: String?
     /// As YouTube shows it, for example `"3 days ago"`.
-    public let publishedLabel: String?
+    public internal(set) var publishedLabel: String?
     public let isLive: Bool
     public let isShort: Bool
     /// Core's classification of this card. Missing signals stay unknown.
@@ -453,7 +454,7 @@ public struct YouTubeTVVideo: Identifiable, Hashable, Sendable {
     /// Where YouTube suggests resuming the video, in seconds. Nil to start from the beginning.
     public let resumePositionSeconds: Double?
     /// Labels YouTube shows on the video, such as `"New"`, `"4K"` or `"CC"`.
-    public let badgeLabels: [String]
+    public internal(set) var badgeLabels: [String]
     var recommendationFeedback: RecommendationFeedback?
 
     public init(
