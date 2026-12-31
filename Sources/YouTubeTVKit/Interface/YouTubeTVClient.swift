@@ -430,6 +430,9 @@ public struct YouTubeTVVideo: Identifiable, Hashable, Sendable {
     public internal(set) var channelID: String?
     /// All the names of a video that several channels share, as in "A, B and C". The ID is the uploader's.
     public internal(set) var channelTitle: String?
+    /// The show's playlist, on a card that stands for a show and plays one of its episodes. Such
+    /// a card has no length, view count or date of the episode.
+    public internal(set) var showPlaylistID: String?
     public let thumbnailURL: URL?
     /// Nil for live and upcoming streams.
     public let durationSeconds: Double?
@@ -506,7 +509,8 @@ public struct YouTubeTVVideo: Identifiable, Hashable, Sendable {
         badgeLabels: [String] = [],
         contentKind: YouTubeTVContentKind,
         access: YouTubeTVCardAccess? = nil,
-        isPlayable: Bool? = nil
+        isPlayable: Bool? = nil,
+        showPlaylistID: String? = nil
     ) {
         self.init(
             id: id, title: title, channelID: channelID, channelTitle: channelTitle, thumbnailURL: thumbnailURL,
@@ -517,6 +521,7 @@ public struct YouTubeTVVideo: Identifiable, Hashable, Sendable {
         self.contentKind = contentKind
         self.access = access
         self.isPlayable = isPlayable
+        self.showPlaylistID = showPlaylistID
     }
 }
 

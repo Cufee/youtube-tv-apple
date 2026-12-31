@@ -118,6 +118,9 @@ public struct YouTubeTVCard: Identifiable, Decodable, Hashable, Sendable {
     public let title, channelTitle: String?
     private let channelId: String?
     public var channelID: String? { channelId }
+    private let showPlaylistId: String?
+    /// The show's playlist, on a card that stands for a show and plays one of its episodes.
+    public var showPlaylistID: String? { showPlaylistId }
     public let durationSeconds: Double?
     public let thumbnails: [YouTubeTVThumbnail]
     public let ownerAvatar: YouTubeTVThumbnail?

@@ -34,6 +34,7 @@ enum ItemParser {
                 video.isPlayable = card.isPlayable
                 video.channelID = card.channelID
                 video.channelTitle = card.channelTitle
+                video.showPlaylistID = card.showPlaylistID
                 video.viewCountLabel = card.viewCountLabel
                 video.publishedLabel = card.publishedLabel
                 video.badgeLabels = card.badgeLabels

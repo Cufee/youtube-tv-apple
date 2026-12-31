@@ -304,6 +304,7 @@ final class ParsingTests: XCTestCase {
         XCTAssertEqual(video?.id, "dLED8z8tMhQ")
         XCTAssertEqual(video?.title, "Is big law cooked?")
         XCTAssertEqual(video?.channelTitle, "Good Work")
+        XCTAssertEqual(video?.showPlaylistID, "PL9Un5sKEFR9HqVWRzi3z4c_mKvDo_7Pb8")
         XCTAssertNil(video?.durationSeconds)
     }
 
