@@ -28,6 +28,7 @@ enum ItemParser {
                 video.recommendationFeedback = RecommendationFeedback(tile: node, viewer: homeViewer)
             }
             if let card = try? RustCore.card(renderer: key, node: node, videoID: video.id) {
+                if let title = card.title { video.title = title }
                 video.contentKind = card.contentKind
                 video.access = card.access
                 video.isPlayable = card.isPlayable

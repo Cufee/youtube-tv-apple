@@ -426,7 +426,7 @@ public protocol YouTubeTVSignIn: Sendable {
 /// A video.
 public struct YouTubeTVVideo: Identifiable, Hashable, Sendable {
     public let id: String
-    public let title: String
+    public internal(set) var title: String
     public internal(set) var channelID: String?
     /// All the names of a video that several channels share, as in "A, B and C". The ID is the uploader's.
     public internal(set) var channelTitle: String?

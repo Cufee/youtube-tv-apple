@@ -287,6 +287,26 @@ final class ParsingTests: XCTestCase {
         XCTAssertEqual(video?.publishedLabel, "1 hour ago")
     }
 
+    func testShowTileReadsAsItsEpisode() {
+        let entry = JSON(data: #"""
+        {"tileRenderer": {"contentType": "TILE_CONTENT_TYPE_VIDEO", "contentId": "dLED8z8tMhQ",
+          "onSelectCommand": {"browseEndpoint": {"browseId": "VLPL9Un5sKEFR9HqVWRzi3z4c_mKvDo_7Pb8"}},
+          "header": {"tileHeaderRenderer": {"thumbnailOverlays": [{"thumbnailOverlayTimeStatusRenderer": {
+            "style": "DEFAULT", "text": {"runs": [{"text": "56"}, {"text": " episodes"}]}}}]}},
+          "metadata": {"tileMetadataRenderer": {"title": {"simpleText": "Good Work"}, "lines": [{"lineRenderer": {"items": [
+            {"lineItemRenderer": {"text": {"simpleText": "Good Work"}}},
+            {"lineItemRenderer": {"text": {"simpleText": " "}}},
+            {"lineItemRenderer": {"text": {"simpleText": "Is big law cooked?"}}}]}}]}}}}
+        """#.data(using: .utf8)!)
+
+        let video = ItemParser.item(in: entry)?.video
+
+        XCTAssertEqual(video?.id, "dLED8z8tMhQ")
+        XCTAssertEqual(video?.title, "Is big law cooked?")
+        XCTAssertEqual(video?.channelTitle, "Good Work")
+        XCTAssertNil(video?.durationSeconds)
+    }
+
     func testReadsLockupWhoseViewCountIsOnlyAMarker() throws {
         // Layout YouTube served on 2026-12-06: channel, bare view count with an icon, then the date.
         let entry = JSON(data: #"""
